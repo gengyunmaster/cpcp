@@ -107,11 +107,15 @@ SnapshotStats one_file_stats(const cpcp::crypto::SecureKey& id_key, const ChunkD
     stats.logical_bytes = 5;
     stats.chunk_references = 1;
     stats.new_chunks = 1;
-    stats.chunk_set_commitment = builder.finish().value();
+    const auto commitment = builder.finish();
+    INFO((commitment ? "commitment computed" : commitment.error().message));
+    REQUIRE(commitment);
+    stats.chunk_set_commitment = *commitment;
     return stats;
 }
 
-SnapshotSummary write_snapshot(Fixture& fixture) {
+SnapshotSummary write_snapshot(Fixture& fixture, cpcp::crypto::SnapshotContext selected = context()) {
+    selected.repository_uuid = fixture.config.repository_uuid;
     const auto id_key = cpcp::crypto::derive_key(
         fixture.master,
         cpcp::crypto::KeyPurpose::content_id
@@ -122,7 +126,7 @@ SnapshotSummary write_snapshot(Fixture& fixture) {
         fixture.path(),
         fixture.config,
         fixture.master,
-        context(),
+        selected,
         cpcp::crypto::random_uuid()
     ).value();
     REQUIRE(writer.append_root(RootInfo{0, cpcp::crypto::random_uuid(), "Documents", "/home/alice/Documents"}));
@@ -144,7 +148,10 @@ SnapshotSummary write_snapshot(Fixture& fixture) {
         1,
         cpcp::crypto::compute_file_id(id_key, 5, std::span(&chunk, 1)).value(),
     }));
-    return writer.finish(one_file_stats(id_key, chunk)).value();
+    auto finished = writer.finish(one_file_stats(id_key, chunk));
+    INFO((finished ? "snapshot finished" : finished.error().message));
+    REQUIRE(finished);
+    return *finished;
 }
 
 TEST_CASE("snapshot stream and summary round trip through typed records") {
@@ -189,6 +196,29 @@ TEST_CASE("snapshot stream and summary round trip through typed records") {
     REQUIRE_FALSE(reader.next().value().has_value());
 }
 
+TEST_CASE("snapshot inventory rejects duplicate generations and misleading filenames") {
+    Fixture first_fixture("snapshot-duplicate-generation");
+    write_snapshot(first_fixture);
+    auto other = context();
+    other.snapshot_uuid.fill(std::byte{9});
+    write_snapshot(first_fixture, other);
+    REQUIRE_FALSE(cpcp::repository::list_snapshots(
+        first_fixture.path(),
+        first_fixture.config,
+        first_fixture.master
+    ));
+
+    Fixture second_fixture("snapshot-filename-context");
+    const auto summary = write_snapshot(second_fixture);
+    const auto path = cpcp::repository::snapshot_summary_path(second_fixture.path(), summary);
+    std::filesystem::rename(path, second_fixture.path() / "snapshots" / "renamed.summary");
+    REQUIRE_FALSE(cpcp::repository::list_snapshots(
+        second_fixture.path(),
+        second_fixture.config,
+        second_fixture.master
+    ));
+}
+
 TEST_CASE("snapshot summary tampering fails during listing") {
     Fixture fixture("snapshot-summary-tamper");
     const auto summary = write_snapshot(fixture);
@@ -219,7 +249,9 @@ TEST_CASE("main tampering is detected only by full stream verification") {
         stream.seekp(-1, std::ios::end);
         stream.write(&value, 1);
     }
-    REQUIRE(cpcp::repository::list_snapshots(fixture.path(), fixture.config, fixture.master));
+    const auto listed = cpcp::repository::list_snapshots(fixture.path(), fixture.config, fixture.master);
+    INFO((listed ? "inventory accepted" : listed.error().message));
+    REQUIRE(listed);
 
     auto reader = cpcp::repository::SnapshotReader::open(
         fixture.path(),

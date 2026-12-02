@@ -10,6 +10,8 @@
 #include <chrono>
 #include <cctype>
 #include <filesystem>
+#include <limits>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -104,12 +106,26 @@ domain::Result<std::uint64_t> verify_snapshot(
         return std::unexpected(reader.error());
     }
 
+    auto id_key = crypto::derive_key(master, crypto::KeyPurpose::content_id);
+    if (!id_key) {
+        return std::unexpected(id_key.error());
+    }
     std::optional<FileInfo> current;
+    std::optional<FileInfo> last_completed;
     std::optional<crypto::FileIdentityBuilder> identity;
+    std::optional<std::uint64_t> last_sequence;
     std::uint64_t expected_batch = 0;
     std::uint64_t chunk_count = 0;
     std::uint64_t policy_skips = 0;
     std::uint64_t failures = 0;
+    std::uint64_t files = 0;
+    std::uint64_t directories = 0;
+    std::uint64_t symlinks = 0;
+    std::uint64_t logical_bytes = 0;
+    std::size_t root_index = 0;
+    bool context_seen = false;
+    bool header_seen = false;
+    bool final_seen = false;
     while (true) {
         auto record = reader->next();
         if (!record) {
@@ -121,17 +137,27 @@ domain::Result<std::uint64_t> verify_snapshot(
         switch ((*record)->type) {
         case crypto::RecordType::file_header: {
             auto header = repository::parse_file_header(**record);
-            if (!header) {
-                return std::unexpected(header.error());
+            if (!header || current || !context_seen || !header_seen
+                || root_index != summary.roots.size()
+                || !std::ranges::any_of(summary.roots, [&](const repository::RootInfo& root) {
+                    return root.index == header->root;
+                })
+                || (last_sequence && header->sequence <= *last_sequence)) {
+                return std::unexpected(Error{ErrorCode::integrity, "invalid or nested file header"});
             }
             if (!safe_relative(header->path, false)) {
                 return std::unexpected(Error{ErrorCode::integrity, "unsafe snapshot path"});
             }
+            if (header->size > std::numeric_limits<std::uint64_t>::max() - logical_bytes) {
+                return std::unexpected(Error{ErrorCode::integrity, "snapshot logical byte count overflows"});
+            }
             current = *header;
+            last_sequence = header->sequence;
+            last_completed.reset();
             expected_batch = 0;
             identity.emplace();
             const auto initialized = identity->initialize(
-                *crypto::derive_key(master, crypto::KeyPurpose::content_id),
+                *id_key,
                 current->size,
                 current->chunk_count,
                 config.chunk_size
@@ -190,86 +216,149 @@ domain::Result<std::uint64_t> verify_snapshot(
             if (!digest || *digest != current->file_id) {
                 return std::unexpected(Error{ErrorCode::integrity, "file identity mismatch"});
             }
+            last_completed = *current;
+            ++files;
+            logical_bytes += current->size;
             current.reset();
             identity.reset();
             break;
         }
         case crypto::RecordType::root: {
             auto root = repository::parse_root(**record);
-            if (!root || !safe_label(root->label)) {
+            if (!root || !context_seen || !header_seen || current
+                || root_index >= summary.roots.size() || !safe_label(root->label)) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid root record"});
             }
+            const auto& expected = summary.roots[root_index];
+            if (root->index != expected.index || root->uuid != expected.uuid
+                || root->label != expected.label || root->path != expected.path) {
+                return std::unexpected(Error{ErrorCode::integrity, "snapshot root sequence mismatch"});
+            }
+            ++root_index;
             break;
         }
         case crypto::RecordType::directory: {
             auto directory = repository::parse_directory(**record);
-            if (!directory || !safe_relative(directory->path, true)) {
+            if (!directory || current || root_index != summary.roots.size()
+                || !std::ranges::any_of(summary.roots, [&](const repository::RootInfo& root) {
+                    return root.index == directory->root;
+                })
+                || !safe_relative(directory->path, true)) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid directory record"});
             }
+            ++directories;
+            last_completed.reset();
             break;
         }
         case crypto::RecordType::policy_skip: {
             auto skipped = repository::parse_policy_skip(**record);
-            if (!skipped) {
-                return std::unexpected(skipped.error());
+            if (!skipped || current || root_index != summary.roots.size()
+                || !std::ranges::any_of(summary.roots, [&](const repository::RootInfo& root) {
+                    return root.index == skipped->root;
+                })
+                || !safe_relative(skipped->path, true)) {
+                return std::unexpected(Error{ErrorCode::integrity, "invalid policy-skip record"});
             }
             ++policy_skips;
+            last_completed.reset();
             break;
         }
         case crypto::RecordType::failure: {
             auto failure = repository::parse_failure(**record);
-            if (!failure || !safe_relative(failure->path, true)) {
+            if (!failure || current || root_index != summary.roots.size()
+                || !std::ranges::any_of(summary.roots, [&](const repository::RootInfo& root) {
+                    return root.index == failure->root;
+                })
+                || !safe_relative(failure->path, true)) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid snapshot failure record"});
             }
             ++failures;
+            last_completed.reset();
             break;
         }
         case crypto::RecordType::symlink: {
             const auto link = repository::parse_symlink(**record);
-            if (!link || !safe_relative(link->path, false) || link->target.empty()) {
+            if (!link || current || root_index != summary.roots.size()
+                || !std::ranges::any_of(summary.roots, [&](const repository::RootInfo& root) {
+                    return root.index == link->root;
+                })
+                || !safe_relative(link->path, false) || link->target.empty()) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid symlink record"});
             }
+            ++symlinks;
+            last_completed.reset();
             break;
         }
         case crypto::RecordType::ownership: {
             const auto ownership = repository::parse_ownership(**record);
-            if (!ownership || !safe_relative(ownership->path, false)) {
+            if (!ownership || !last_completed
+                || ownership->root != last_completed->root
+                || ownership->path != last_completed->path
+                || ownership->mode != last_completed->mode
+                || !safe_relative(ownership->path, false)) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid ownership record"});
             }
+            last_completed.reset();
             break;
         }
         case crypto::RecordType::final_summary: {
             auto stats = repository::parse_final_stats(**record);
             auto status = repository::parse_final_status(**record);
-            if (!stats || !status || !same_stats(*stats, summary.stats)
-                || *status != summary.status) {
+            if (!stats || !status || final_seen || current || !context_seen || !header_seen
+                || root_index != summary.roots.size()
+                || !same_stats(*stats, summary.stats) || *status != summary.status) {
                 return std::unexpected(Error{ErrorCode::integrity, "snapshot final semantics mismatch"});
             }
+            final_seen = true;
             break;
         }
         case crypto::RecordType::snapshot_header: {
             auto header = repository::parse_snapshot_header(**record);
-            if (!header
+            if (!header || !context_seen || header_seen || root_index != 0 || chunk_count != 0
+                || header->created_seconds != summary.created_seconds
+                || header->created_nanoseconds != summary.created_nanoseconds
+                || header->has_parent != summary.has_parent
+                || (summary.has_parent
+                    && (header->parent_uuid != summary.parent_uuid
+                        || header->parent_summary_digest != summary.parent_summary_digest))
+                || header->tag != summary.tag
                 || header->selection_policy.unsupported != summary.selection_policy.unsupported
                 || header->selection_policy.one_file_system != summary.selection_policy.one_file_system
                 || header->selection_policy.exclusions != summary.selection_policy.exclusions
                 || header->selection_policy.symlinks != summary.selection_policy.symlinks) {
-                return std::unexpected(Error{ErrorCode::integrity, "snapshot selection policy mismatch"});
+                return std::unexpected(Error{ErrorCode::integrity, "snapshot header semantics mismatch"});
             }
+            header_seen = true;
             break;
         }
-        case crypto::RecordType::context:
+        case crypto::RecordType::context: {
+            const auto context = repository::parse_snapshot_context(**record);
+            if (!context || context_seen || header_seen || root_index != 0
+                || chunk_count != 0 || *context != summary.context) {
+                return std::unexpected(Error{ErrorCode::integrity, "snapshot context record mismatch"});
+            }
+            context_seen = true;
             break;
         }
+        }
     }
-    if (current || identity) {
-        return std::unexpected(Error{ErrorCode::integrity, "snapshot ends with an incomplete file"});
+    if (current || identity || !context_seen || !header_seen || !final_seen
+        || root_index != summary.roots.size()) {
+        return std::unexpected(Error{ErrorCode::integrity, "snapshot is incomplete or missing identity records"});
     }
-    if (summary.stats.selection
-        && (summary.stats.selection->policy_skipped_entries != policy_skips
-            || summary.stats.selection->failed_entries != failures
-            || (summary.status == "complete" && failures != 0)
-            || (summary.status == "partial" && failures == 0))) {
+    if (summary.stats.files != files || summary.stats.directories != directories
+        || summary.stats.symlinks != symlinks || summary.stats.logical_bytes != logical_bytes
+        || summary.stats.chunk_references != chunk_count
+        || summary.stats.new_chunks > summary.stats.chunk_references
+        || summary.stats.deduplicated_chunks != summary.stats.chunk_references - summary.stats.new_chunks
+        || summary.stats.source_reused_files > files) {
+        return std::unexpected(Error{ErrorCode::integrity, "snapshot entry statistics mismatch"});
+    }
+    if ((summary.status == "complete" && failures != 0)
+        || (summary.status == "partial" && failures == 0)
+        || (summary.stats.selection
+            && (summary.stats.selection->policy_skipped_entries != policy_skips
+                || summary.stats.selection->failed_entries != failures))) {
         return std::unexpected(Error{ErrorCode::integrity, "snapshot selection statistics mismatch"});
     }
     return chunk_count;
@@ -1045,6 +1134,25 @@ domain::Result<VerifyReport> verify_repository(
     const auto summaries = repository::list_snapshots(repository, unlocked->config, unlocked->master_key);
     if (!summaries) {
         return std::unexpected(summaries.error());
+    }
+
+    std::map<std::string, const repository::SnapshotSummary*> by_id;
+    for (const auto& summary : *summaries) {
+        by_id.emplace(domain::hex_encode(summary.context.snapshot_uuid), &summary);
+    }
+    for (const auto& summary : *summaries) {
+        if (!summary.has_parent) {
+            continue;
+        }
+        if (summary.parent_uuid == summary.context.snapshot_uuid) {
+            return std::unexpected(Error{ErrorCode::integrity, "snapshot is its own parent"});
+        }
+        const auto parent = by_id.find(domain::hex_encode(summary.parent_uuid));
+        if (parent != by_id.end()
+            && (parent->second->main_ciphertext_digest != summary.parent_summary_digest
+                || parent->second->context.lineage_uuid != summary.context.lineage_uuid)) {
+            return std::unexpected(Error{ErrorCode::integrity, "active parent identity or lineage mismatch"});
+        }
     }
 
     VerifyReport report;

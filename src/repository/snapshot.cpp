@@ -9,6 +9,7 @@
 #include <chrono>
 #include <iomanip>
 #include <limits>
+#include <set>
 #include <sstream>
 
 namespace cpcp::repository {
@@ -225,13 +226,25 @@ SnapshotSummary parse_summary(const json& document) {
     if (summary.created_nanoseconds > 999999999) {
         throw std::invalid_argument("snapshot creation nanoseconds are out of range");
     }
-    for (const auto& root : document.at("roots")) {
-        summary.roots.push_back(RootInfo{
+    const auto& roots = document.at("roots");
+    if (!roots.is_array() || roots.empty() || roots.size() > 1024) {
+        throw std::invalid_argument("snapshot must contain between 1 and 1024 roots");
+    }
+    std::set<std::string> root_ids;
+    std::set<std::string> root_labels;
+    for (const auto& root : roots) {
+        auto parsed = RootInfo{
             require_uint<std::uint32_t>(root, "index"),
             require_hex<16>(root, "uuid"),
             require_string(root, "label"),
             require_string(root, "path"),
-        });
+        };
+        if (parsed.index != summary.roots.size() || parsed.label.empty()
+            || !root_ids.insert(domain::hex_encode(parsed.uuid)).second
+            || !root_labels.insert(parsed.label).second) {
+            throw std::invalid_argument("snapshot roots have noncontiguous or duplicate identities");
+        }
+        summary.roots.push_back(std::move(parsed));
     }
     summary.stats = parse_stats(document.at("stats"));
     const auto& main = document.at("main");
@@ -731,6 +744,7 @@ domain::Result<SnapshotSummary> SnapshotWriter::finish(
             return std::unexpected(opened.error());
         }
         std::size_t root_index = 0;
+        bool context_seen = false;
         bool header_seen = false;
         while (true) {
             auto record = reader.next();
@@ -740,16 +754,27 @@ domain::Result<SnapshotSummary> SnapshotWriter::finish(
             if (!record->has_value()) {
                 break;
             }
-            if ((*record)->type == crypto::RecordType::root) {
+            if ((*record)->type == crypto::RecordType::context) {
+                const auto context = parse_snapshot_context(**record);
+                if (!context || context_seen || header_seen || root_index != 0
+                    || *context != summary_.context) {
+                    return std::unexpected(Error{ErrorCode::integrity, "snapshot context record mismatch"});
+                }
+                context_seen = true;
+            } else if ((*record)->type == crypto::RecordType::root) {
                 const auto root = parse_root(**record);
-                if (!root || root_index >= summary_.roots.size()
+                if (!root || !context_seen || !header_seen || root_index >= summary_.roots.size()
                     || root_json(*root) != root_json(summary_.roots[root_index])) {
                     return std::unexpected(Error{ErrorCode::integrity, "snapshot root sequence mismatch"});
                 }
                 ++root_index;
             } else if ((*record)->type == crypto::RecordType::snapshot_header) {
                 const auto header = parse_snapshot_header(**record);
-                if (!header || header_seen
+                if (!header || !context_seen || header_seen
+                    || header->has_parent != summary_.has_parent
+                    || (summary_.has_parent
+                        && (header->parent_uuid != summary_.parent_uuid
+                            || header->parent_summary_digest != summary_.parent_summary_digest))
                     || header->selection_policy.unsupported != summary_.selection_policy.unsupported
                     || header->selection_policy.one_file_system != summary_.selection_policy.one_file_system
                     || header->selection_policy.exclusions != summary_.selection_policy.exclusions
@@ -760,9 +785,6 @@ domain::Result<SnapshotSummary> SnapshotWriter::finish(
                 header_seen = true;
                 summary_.created_seconds = header->created_seconds;
                 summary_.created_nanoseconds = header->created_nanoseconds;
-                summary_.has_parent = header->has_parent;
-                summary_.parent_uuid = header->parent_uuid;
-                summary_.parent_summary_digest = header->parent_summary_digest;
             } else if ((*record)->type == crypto::RecordType::final_summary) {
                 const auto final_stats = parse_final_stats(**record);
                 const auto final_status = parse_final_status(**record);
@@ -772,7 +794,7 @@ domain::Result<SnapshotSummary> SnapshotWriter::finish(
                 }
             }
         }
-        if (!header_seen || root_index != summary_.roots.size()) {
+        if (!context_seen || !header_seen || root_index != summary_.roots.size()) {
             return std::unexpected(Error{ErrorCode::integrity, "snapshot is missing required identity records"});
         }
         const auto digest = reader.ciphertext_digest();
@@ -936,30 +958,59 @@ domain::Result<std::vector<SnapshotSummary>> list_snapshots(
     const RepositoryConfig& config,
     const crypto::SecureKey& master_key
 ) {
-    std::vector<SnapshotSummary> summaries;
-    static_cast<void>(config);
     auto snapshot_key = crypto::derive_key(master_key, crypto::KeyPurpose::snapshot_encryption);
     if (!snapshot_key) {
         return std::unexpected(snapshot_key.error());
     }
+    std::vector<SnapshotSummary> summaries;
+    std::set<std::uint64_t> generations;
+    std::set<std::string> snapshot_ids;
     std::error_code error;
-    for (const auto& entry : std::filesystem::directory_iterator(repository / "snapshots", error)) {
-        if (error) {
-            return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
-        }
-        if (entry.path().extension() != ".summary") {
+    std::filesystem::directory_iterator iterator(repository / "snapshots", error);
+    const auto end = std::filesystem::directory_iterator();
+    while (!error && iterator != end) {
+        const auto path = iterator->path();
+        if (path.extension() != ".summary") {
+            iterator.increment(error);
             continue;
         }
-        auto summary = read_summary_file(entry.path(), *snapshot_key);
+        const auto summary_status = iterator->symlink_status(error);
+        if (error || !std::filesystem::is_regular_file(summary_status)
+            || std::filesystem::is_symlink(summary_status)) {
+            return std::unexpected(Error{ErrorCode::integrity, "snapshot summary is not a regular non-symlink file"});
+        }
+        auto summary = read_summary_file(path, *snapshot_key);
         if (!summary) {
             return std::unexpected(summary.error());
         }
+        if (summary->context.repository_uuid != config.repository_uuid) {
+            return std::unexpected(Error{ErrorCode::integrity, "snapshot belongs to another repository"});
+        }
+        if (path.filename() != snapshot_basename(
+                summary->context.generation,
+                summary->context.snapshot_uuid
+            ) + ".summary") {
+            return std::unexpected(Error{ErrorCode::integrity, "snapshot filename does not match its authenticated context"});
+        }
+        if (!generations.insert(summary->context.generation).second
+            || !snapshot_ids.insert(domain::hex_encode(summary->context.snapshot_uuid)).second) {
+            return std::unexpected(Error{ErrorCode::integrity, "duplicate active snapshot generation or UUID"});
+        }
         const auto main_path = snapshot_main_path(repository, *summary);
+        const auto main_status = std::filesystem::symlink_status(main_path, error);
+        if (error || !std::filesystem::is_regular_file(main_status)
+            || std::filesystem::is_symlink(main_status)) {
+            return std::unexpected(Error{ErrorCode::integrity, "snapshot main is not a regular non-symlink file"});
+        }
         const auto size = std::filesystem::file_size(main_path, error);
         if (error || size != summary->main_stored_length) {
             return std::unexpected(Error{ErrorCode::integrity, "snapshot main size mismatch"});
         }
         summaries.push_back(std::move(*summary));
+        iterator.increment(error);
+    }
+    if (error) {
+        return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
     }
     std::ranges::sort(summaries, [](const SnapshotSummary& left, const SnapshotSummary& right) {
         return left.context.generation < right.context.generation;

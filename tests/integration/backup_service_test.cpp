@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -229,6 +230,76 @@ TEST_CASE("partial snapshots authenticate failures and require explicit restore 
     REQUIRE(cpcp::application::verify_repository(repository, password(), {}));
 }
 #endif
+
+TEST_CASE("multi-root labels remain unique when generated suffixes collide") {
+    TestDirectory fixture("backup-root-labels");
+    const auto repository = fixture.path() / "repo";
+    const auto first = fixture.path() / "a";
+    const auto second = fixture.path() / "a-2";
+    const auto third = fixture.path() / "other" / "a";
+    write_file(first / "file.txt", "first");
+    write_file(second / "file.txt", "second");
+    write_file(third / "file.txt", "third");
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+
+    const auto backup = cpcp::application::backup_add(
+        repository,
+        password(),
+        {first, second, third},
+        {}
+    ).value();
+    const std::set<std::string> labels{
+        backup.snapshot.roots[0].label,
+        backup.snapshot.roots[1].label,
+        backup.snapshot.roots[2].label,
+    };
+    REQUIRE(labels.size() == 3);
+
+    cpcp::application::RestoreOptions restore;
+    restore.destination = fixture.path() / "restored";
+    REQUIRE(cpcp::application::restore_snapshot(
+        repository,
+        password(),
+        backup.snapshot.context.generation,
+        restore
+    ));
+    for (const auto& root : backup.snapshot.roots) {
+        const auto expected = root.path == first.string() ? "first" : root.path == second.string() ? "second" : "third";
+        std::ifstream input(restore.destination / root.label / "file.txt");
+        std::string contents;
+        std::getline(input, contents);
+        REQUIRE(contents == expected);
+    }
+}
+
+TEST_CASE("restore materializes empty roots and selects empty directories") {
+    TestDirectory fixture("restore-empty-directories");
+    const auto repository = fixture.path() / "repo";
+    const auto source = fixture.path() / "source";
+    std::filesystem::create_directories(source);
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+    REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
+
+    cpcp::application::RestoreOptions empty_root;
+    empty_root.destination = fixture.path() / "empty-root";
+    REQUIRE(cpcp::application::restore_snapshot(repository, password(), 1, empty_root));
+    REQUIRE(std::filesystem::is_directory(empty_root.destination / "source"));
+
+    std::filesystem::create_directory(source / "empty-child");
+    REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
+    cpcp::application::RestoreOptions selected;
+    selected.destination = fixture.path() / "selected-empty";
+    selected.root_label = "source";
+    selected.path = "empty-child";
+    REQUIRE(cpcp::application::restore_snapshot(repository, password(), 2, selected));
+    REQUIRE(std::filesystem::is_directory(selected.destination / "source" / "empty-child"));
+}
 
 TEST_CASE("an explicit older base preserves lineage and allocates the global next generation") {
     TestDirectory fixture("backup-explicit-base");

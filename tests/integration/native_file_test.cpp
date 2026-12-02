@@ -69,6 +69,23 @@ TEST_CASE("native binary files write flush and read exact bytes") {
     REQUIRE(metadata.mtime_nanoseconds == 500000000);
 }
 
+#ifndef _WIN32
+TEST_CASE("directory creation refuses symbolic-link components") {
+    TestDirectory directory;
+    const auto outside = directory.path() / "outside";
+    std::filesystem::create_directory(outside);
+    std::filesystem::create_symlink(outside, directory.path() / "linked");
+
+    const auto result = cpcp::platform::create_directories_no_follow(
+        directory.path() / "linked" / "child"
+    );
+
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().code == cpcp::domain::ErrorCode::conflict);
+    REQUIRE_FALSE(std::filesystem::exists(outside / "child"));
+}
+#endif
+
 TEST_CASE("native no-replace publication preserves an existing destination") {
     TestDirectory directory;
     const auto temporary = directory.path() / "temporary";

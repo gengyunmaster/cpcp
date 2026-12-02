@@ -86,7 +86,37 @@ TEST_CASE("strip-root rejects colliding multi-root destinations") {
     const auto result = cpcp::application::restore_snapshot(repository, password(), 1, restore);
     REQUIRE_FALSE(result);
     REQUIRE(result.error().code == cpcp::domain::ErrorCode::conflict);
+    REQUIRE_FALSE(std::filesystem::exists(restore.destination));
     std::filesystem::remove_all(root);
 }
+
+#ifndef _WIN32
+TEST_CASE("restore refuses a pre-existing symbolic-link root") {
+    const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "restore-symlink-root-test";
+    std::filesystem::remove_all(root);
+    const auto repository = root / "repo";
+    const auto source = root / "source";
+    const auto outside = root / "outside";
+    std::filesystem::create_directories(source);
+    std::filesystem::create_directories(outside);
+    std::ofstream(source / "a.txt") << "hello";
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+    REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
+
+    cpcp::application::RestoreOptions restore;
+    restore.destination = root / "restored";
+    std::filesystem::create_directories(restore.destination);
+    std::filesystem::create_symlink(outside, restore.destination / "source");
+    const auto result = cpcp::application::restore_snapshot(repository, password(), 1, restore);
+
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().code == cpcp::domain::ErrorCode::conflict);
+    REQUIRE_FALSE(std::filesystem::exists(outside / "a.txt"));
+    std::filesystem::remove_all(root);
+}
+#endif
 
 }

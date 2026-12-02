@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform as host_platform
 import subprocess
 import tarfile
 import time
@@ -99,6 +100,13 @@ def main():
     args = parser.parse_args()
 
     epoch = int(os.environ["SOURCE_DATE_EPOCH"])
+    machine = host_platform.machine()
+    expected_machines = {
+        "x64": {"x86_64", "AMD64"},
+        "arm64": {"arm64", "aarch64"},
+    }
+    if machine not in expected_machines[args.architecture]:
+        raise ValueError(f"host architecture {machine!r} does not match {args.architecture}")
     vcpkg_root = Path(os.environ["VCPKG_ROOT"])
     compiler = compiler_from_cache(args.build_dir)
     manifest = json.loads((args.source_dir / "vcpkg.json").read_text(encoding="utf-8"))
@@ -109,6 +117,7 @@ def main():
         "source_date_epoch": epoch,
         "platform": args.platform,
         "architecture": args.architecture,
+        "machine": machine,
         "vcpkg_triplet": args.triplet,
         "vcpkg_builtin_baseline": manifest["builtin-baseline"],
         "compiler": compiler,

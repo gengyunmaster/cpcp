@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -26,7 +27,12 @@ TEST_CASE("name sanitization is deterministic, mapped, and dry-run safe") {
     const auto repository = root / "repo";
     const auto source = root / "source";
     std::filesystem::create_directories(source);
-    for (const auto& name : {"CON", "trail.", "percent%.txt", "normal.txt"}) {
+    std::vector<std::string> names{"CON", "trail.", "percent%.txt", "normal.txt"};
+#ifndef _WIN32
+    names.emplace_back("back\\slash.txt");
+    names.emplace_back("colon:name.txt");
+#endif
+    for (const auto& name : names) {
         std::ofstream(source / name) << name;
     }
     cpcp::repository::ConfigOptions config;
@@ -40,7 +46,7 @@ TEST_CASE("name sanitization is deterministic, mapped, and dry-run safe") {
     dry.sanitize_names = true;
     dry.dry_run = true;
     const auto planned = cpcp::application::restore_snapshot(repository, password(), 1, dry).value();
-    REQUIRE(planned.files == 4);
+    REQUIRE(planned.files == names.size());
     REQUIRE_FALSE(std::filesystem::exists(dry.destination));
 
     cpcp::application::RestoreOptions restore;
@@ -51,6 +57,10 @@ TEST_CASE("name sanitization is deterministic, mapped, and dry-run safe") {
     REQUIRE(std::filesystem::exists(restore.destination / "source" / "trail%2E"));
     REQUIRE(std::filesystem::exists(restore.destination / "source" / "percent%25.txt"));
     REQUIRE(std::filesystem::exists(restore.destination / "source" / "normal.txt"));
+#ifndef _WIN32
+    REQUIRE(std::filesystem::exists(restore.destination / "source" / "back%5Cslash.txt"));
+    REQUIRE(std::filesystem::exists(restore.destination / "source" / "colon%3Aname.txt"));
+#endif
     std::ifstream map_input(restore.destination / "cpcp-name-map.ndjson", std::ios::binary);
     const std::string map((std::istreambuf_iterator<char>(map_input)), std::istreambuf_iterator<char>());
     REQUIRE(map.find("\"original_path\":\"CON\"") != std::string::npos);

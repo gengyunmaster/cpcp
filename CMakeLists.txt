@@ -28,6 +28,7 @@ endfunction()
 add_library(cpcp_domain STATIC
     src/domain/compression.cpp
     src/domain/encoding.cpp
+    src/domain/path.cpp
     src/domain/strict_json.cpp
 )
 target_include_directories(cpcp_domain PUBLIC src)
@@ -149,6 +150,7 @@ if(BUILD_TESTING)
         tests/unit/cancellation_test.cpp
         tests/unit/content_id_test.cpp
         tests/unit/file_identity_test.cpp
+        tests/unit/path_test.cpp
         tests/unit/result_test.cpp
         tests/unit/snapshot_stream_test.cpp
     )

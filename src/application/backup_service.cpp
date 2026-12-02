@@ -3,6 +3,7 @@
 #include "application/inspection_service.hpp"
 #include "crypto/file_identity.hpp"
 #include "domain/compression.hpp"
+#include "domain/path.hpp"
 #include "domain/strict_json.hpp"
 #include "platform/cancellation.hpp"
 #include "platform/lock.hpp"
@@ -2151,7 +2152,9 @@ domain::Result<BackupReport> backup_add(
         }
         RootInfo info;
         info.index = static_cast<std::uint32_t>(labels.size());
-        const auto base_label = root.filename().empty() ? "root" : root.filename().string();
+        const auto base_label = root.filename().empty()
+            ? std::string("root")
+            : domain::sanitize_path_component(root.filename().string());
         info.label = base_label;
         for (std::size_t suffix = labels.size();
              std::ranges::find(labels, info.label) != labels.end();

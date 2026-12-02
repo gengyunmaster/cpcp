@@ -87,6 +87,21 @@ TEST_CASE("directory creation refuses symbolic-link components") {
 }
 #endif
 
+TEST_CASE("native readers coexist with an open journal writer") {
+    TestDirectory directory;
+    const auto path = directory.path() / "journal.bin";
+    auto writer = BinaryFile::create_new(path).value();
+    const std::array<std::byte, 1> value{std::byte{42}};
+    REQUIRE(writer.write_all(value));
+
+    auto reader = BinaryFile::open_read(path).value();
+    std::array<std::byte, 1> actual{};
+    REQUIRE(reader.read_exact(actual));
+    REQUIRE(actual == value);
+    REQUIRE(reader.close());
+    REQUIRE(writer.close());
+}
+
 TEST_CASE("native no-replace publication preserves an existing destination") {
     TestDirectory directory;
     const auto temporary = directory.path() / "temporary";

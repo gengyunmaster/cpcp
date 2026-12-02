@@ -271,7 +271,8 @@ TEST_CASE("multi-root labels remain unique when generated suffixes collide") {
         restore
     ));
     for (const auto& root : backup.snapshot.roots) {
-        const auto expected = root.path == first.string() ? "first" : root.path == second.string() ? "second" : "third";
+        const auto expected = std::filesystem::equivalent(root.path, first) ? "first"
+            : std::filesystem::equivalent(root.path, second) ? "second" : "third";
         std::ifstream input(restore.destination / root.label / "file.txt");
         std::string contents;
         std::getline(input, contents);

@@ -65,6 +65,7 @@ TEST_CASE("name sanitization is deterministic, mapped, and dry-run safe") {
 #endif
     std::ifstream map_input(restore.destination / "cpcp-name-map.ndjson", std::ios::binary);
     const std::string map((std::istreambuf_iterator<char>(map_input)), std::istreambuf_iterator<char>());
+    map_input.close();
 #ifndef _WIN32
     REQUIRE(map.find("\"original_path\":\"CON\"") != std::string::npos);
     REQUIRE(map.find("\"restored_path\":\"source/%43ON\"") != std::string::npos);

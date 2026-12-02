@@ -210,7 +210,9 @@ TEST_CASE("repository locks exclude writers while allowing shared readers") {
 
     REQUIRE(first.locked());
     REQUIRE(second.locked());
-    REQUIRE_FALSE(cpcp::platform::FileLock::acquire(path, cpcp::platform::LockMode::exclusive));
+    const auto blocked = cpcp::platform::FileLock::acquire(path, cpcp::platform::LockMode::exclusive);
+    REQUIRE_FALSE(blocked);
+    REQUIRE(blocked.error().code == cpcp::domain::ErrorCode::lock_busy);
     REQUIRE(first.release());
     REQUIRE(second.release());
     REQUIRE(cpcp::platform::FileLock::acquire(path, cpcp::platform::LockMode::exclusive));

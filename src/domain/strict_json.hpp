@@ -14,7 +14,7 @@
 namespace cpcp::domain {
 
 struct JsonLimits {
-    std::size_t bytes = 128 * 1024;
+    std::size_t bytes = 1024 * 1024;
     std::size_t depth = 16;
     std::size_t string = 4096;
 };

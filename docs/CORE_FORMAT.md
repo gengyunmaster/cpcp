@@ -220,3 +220,7 @@ The selection fields are optional when reading older v1 snapshots. Their absence
 A failed required entry prevents publication unless the caller explicitly allows a partial snapshot. A published partial snapshot remains partial when selected by `latest`; restoration requires explicit approval, while `latest-complete` selects the newest complete generation.
 
 An optional snapshot `tag` is stored in both the summary and main header and checked during repair or idempotent finalization. Null and an absent field denote no tag; an empty tag is not emitted by writers.
+
+### Verification-evidence counters
+
+Snapshot summary and final-record `stats` may contain the canonical decimal-string fields `current_validated_objects` and `prior_evidence_objects`. They count distinct chunk IDs that were fully validated during the current backup invocation or accepted from authenticated base/cache evidence, respectively. Newly written objects validated before publication belong to the first category. Absence denotes zero for older v1 snapshots. These counters describe the backup's evidence policy; they are not current repository-health claims when read later.

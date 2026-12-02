@@ -213,7 +213,13 @@ domain::Result<void> export_config(
         return std::unexpected(serialized.error());
     }
     const Bytes bytes = string_bytes(*serialized);
-    return write_new_file(output, bytes);
+    const auto written = write_new_file(output, bytes);
+    if (!written) {
+        return written;
+    }
+    return platform::sync_directory(
+        output.parent_path().empty() ? std::filesystem::path(".") : output.parent_path()
+    );
 }
 
 domain::Result<void> import_config(

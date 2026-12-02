@@ -155,6 +155,12 @@ TEST_CASE("strict JSON rejects duplicate keys and excessive nesting") {
     const std::string valid = R"({"a":1,"b":[true,null]})";
     const cpcp::domain::Bytes valid_bytes = to_bytes(valid);
     REQUIRE(cpcp::domain::parse_bounded_json(valid_bytes));
+
+    const std::string large = "\"" + std::string(200000, 'x') + "\"";
+    REQUIRE(cpcp::domain::parse_bounded_json(
+        to_bytes(large),
+        cpcp::domain::JsonLimits{.string = 200000}
+    ));
 }
 
 }

@@ -164,6 +164,11 @@ TEST_CASE("damaged summary is independently rebuilt from main") {
         restore
     ).value();
     REQUIRE(restored.files == 1);
+    REQUIRE(cpcp::application::repair_summary(
+        fixture.repository,
+        password(),
+        repaired.context.generation
+    ));
 }
 
 TEST_CASE("snapshot quarantine preserves objects and no-parent starts a new lineage") {
@@ -195,6 +200,42 @@ TEST_CASE("snapshot quarantine preserves objects and no-parent starts a new line
     REQUIRE(restarted.snapshot.context.generation > fixture.snapshot.context.generation);
 }
 
+TEST_CASE("snapshot quarantine resumes after summary withdrawal") {
+    Fixture fixture("recovery-quarantine-resume");
+    const auto summary = cpcp::repository::snapshot_summary_path(
+        fixture.repository,
+        fixture.snapshot
+    );
+    const auto main = cpcp::repository::snapshot_main_path(
+        fixture.repository,
+        fixture.snapshot
+    );
+    const auto basename = cpcp::repository::snapshot_basename(
+        fixture.snapshot.context.generation,
+        fixture.snapshot.context.snapshot_uuid
+    );
+    const auto isolated_summary = fixture.repository / "quarantine" / (basename + ".summary");
+    const auto isolated_main = fixture.repository / "quarantine" / (basename + ".snap");
+    std::filesystem::rename(summary, isolated_summary);
+
+    REQUIRE(cpcp::application::quarantine_snapshot(
+        fixture.repository,
+        password(),
+        fixture.snapshot.context.generation,
+        false
+    ));
+    REQUIRE_FALSE(std::filesystem::exists(summary));
+    REQUIRE_FALSE(std::filesystem::exists(main));
+    REQUIRE(std::filesystem::exists(isolated_summary));
+    REQUIRE(std::filesystem::exists(isolated_main));
+    REQUIRE(cpcp::application::quarantine_snapshot(
+        fixture.repository,
+        password(),
+        fixture.snapshot.context.generation,
+        false
+    ));
+}
+
 TEST_CASE("configuration repair restores both replicas") {
     Fixture fixture("recovery-config");
     flip_last_byte(fixture.repository / "cpcp.config.json");
@@ -203,6 +244,7 @@ TEST_CASE("configuration repair restores both replicas") {
     const auto loaded = cpcp::repository::load_config(fixture.repository, password()).value();
 
     REQUIRE_FALSE(loaded.degraded_redundancy);
+    REQUIRE(std::filesystem::is_empty(fixture.repository / "quarantine"));
 }
 
 }

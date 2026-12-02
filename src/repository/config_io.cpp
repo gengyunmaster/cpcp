@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -138,9 +139,20 @@ domain::Result<UnlockedConfig> load_config(
         repository / "cpcp.config.backup.json",
     };
     std::vector<UnlockedConfig> candidates;
+    std::optional<Error> read_error;
+    bool any_present = false;
     for (const auto& name : names) {
+        std::error_code error;
+        const auto present = std::filesystem::exists(name, error);
+        if (present && !error) {
+            any_present = true;
+        }
         const auto bytes = read_small_file(name);
         if (!bytes) {
+            if (present && !error && !read_error) {
+                read_error = bytes.error();
+                read_error->message = name.string() + ": " + read_error->message;
+            }
             continue;
         }
         auto config = parse_config(*bytes);
@@ -159,6 +171,13 @@ domain::Result<UnlockedConfig> load_config(
         });
     }
     if (candidates.empty()) {
+        if (read_error) {
+            read_error->code = ErrorCode::permanent_io;
+            return std::unexpected(std::move(*read_error));
+        }
+        if (!any_present) {
+            return std::unexpected(Error{ErrorCode::permanent_io, "no repository configuration replica exists"});
+        }
         return std::unexpected(Error{
             ErrorCode::authentication,
             "no readable configuration replica could be unlocked",

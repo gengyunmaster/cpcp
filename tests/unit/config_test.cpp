@@ -79,6 +79,13 @@ TEST_CASE("configuration authentication rejects parameter tampering") {
     REQUIRE(result.error().code == cpcp::domain::ErrorCode::authentication);
 }
 
+TEST_CASE("missing configuration is a runtime error rather than a password failure") {
+    TestDirectory directory("config-missing-test");
+    const auto loaded = cpcp::repository::load_config(directory.path(), password("password"));
+    REQUIRE_FALSE(loaded);
+    REQUIRE(loaded.error().code == cpcp::domain::ErrorCode::permanent_io);
+}
+
 TEST_CASE("one valid configuration replica provides degraded recovery") {
     TestDirectory directory("config-replica-test");
     const auto config = cpcp::repository::create_config(password("password"), options()).value();

@@ -61,6 +61,14 @@ TEST_CASE("backup dry-run reads sources without changing the repository") {
     const auto unlocked = cpcp::repository::load_config(repository, password()).value();
     REQUIRE(cpcp::repository::list_snapshots(repository, unlocked.config, unlocked.master_key).value().size() == 1);
     REQUIRE(cpcp::application::backup_status(repository, password()).value().empty());
+
+    const auto self = cpcp::application::backup_add(repository, password(), {repository}, options);
+    REQUIRE_FALSE(self);
+    REQUIRE(self.error().code == cpcp::domain::ErrorCode::usage);
+    const auto missing = cpcp::application::backup_add(repository, password(), {root / "missing"}, options);
+    REQUIRE_FALSE(missing);
+    REQUIRE(missing.error().code == cpcp::domain::ErrorCode::permanent_io);
+    REQUIRE(repository_state(repository) == before);
     std::filesystem::remove_all(root);
 }
 

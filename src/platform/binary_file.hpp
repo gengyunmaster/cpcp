@@ -61,6 +61,7 @@ domain::Result<void> set_ownership(
 );
 domain::Result<void> sync_directory(const std::filesystem::path& path);
 domain::Result<void> create_directories_no_follow(const std::filesystem::path& path);
+domain::Result<bool> requires_content_recall(const std::filesystem::path& path);
 domain::Result<void> publish_no_replace(
     const std::filesystem::path& temporary,
     const std::filesystem::path& final

@@ -523,6 +523,22 @@ domain::Result<void> create_directories_no_follow(const std::filesystem::path& p
     return {};
 }
 
+domain::Result<bool> requires_content_recall(const std::filesystem::path& path) {
+#ifdef _WIN32
+    const auto attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        return std::unexpected(Error{ErrorCode::permanent_io, "GetFileAttributesW failed while checking offline status"});
+    }
+    constexpr DWORD recall_flags = FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN;
+    return (attributes & recall_flags) != 0;
+#else
+    static_cast<void>(path);
+    return false;
+#endif
+}
+
 domain::Result<void> sync_directory(const std::filesystem::path& path) {
 #ifdef _WIN32
     const HANDLE directory = CreateFileW(

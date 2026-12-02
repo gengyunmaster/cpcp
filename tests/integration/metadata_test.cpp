@@ -10,6 +10,7 @@
 
 namespace {
 
+#ifndef _WIN32
 cpcp::crypto::SecretBytes password() {
     const std::string text = "password";
     cpcp::domain::Bytes bytes;
@@ -18,6 +19,7 @@ cpcp::crypto::SecretBytes password() {
     }
     return cpcp::crypto::SecretBytes::copy(bytes).value();
 }
+#endif
 
 #ifndef _WIN32
 TEST_CASE("ownership and privileged permission bits require explicit restoration") {

@@ -155,7 +155,8 @@ domain::Result<DiffReport> diff_snapshots(
     const crypto::SecretBytes& password,
     std::uint64_t left,
     std::uint64_t right,
-    const DiffEventSink& sink
+    const DiffEventSink& sink,
+    bool repo_read_only
 ) {
     if (!sink) {
         return std::unexpected(Error{ErrorCode::usage, "a diff event consumer is required"});
@@ -163,7 +164,9 @@ domain::Result<DiffReport> diff_snapshots(
     if (left == right) {
         return std::unexpected(Error{ErrorCode::usage, "snapshot diff requires two different generations"});
     }
-    const auto locks = platform::RepositoryLocks::read(repository);
+    auto locks = repo_read_only
+        ? domain::Result<platform::RepositoryLocks>{}
+        : platform::RepositoryLocks::read(repository);
     if (!locks) {
         return std::unexpected(locks.error());
     }
@@ -211,7 +214,7 @@ domain::Result<DiffReport> diff_snapshots(
         }
         return sink(event);
     };
-    const auto compare = [&](const repository::SnapshotSummary& from, const repository::SnapshotSummary& to, bool additions) -> domain::Result<void> {
+    const auto compare = [&](const repository::SnapshotSummary& from, bool additions) -> domain::Result<void> {
         auto reader = repository::SnapshotReader::open(repository, unlocked->config, unlocked->master_key, from);
         if (!reader) {
             return std::unexpected(reader.error());
@@ -225,7 +228,6 @@ domain::Result<DiffReport> diff_snapshots(
                 break;
             }
             const repository::RootInfo* root = nullptr;
-            const repository::RootInfo* other_root = nullptr;
             repository::SnapshotPathMetadata metadata;
             std::string path;
             if ((*record)->type == crypto::RecordType::file_header) {
@@ -240,15 +242,6 @@ domain::Result<DiffReport> diff_snapshots(
                         return candidate.index == file->root;
                     })
                     : nullptr;
-                if (root != nullptr) {
-                    other_root = std::ranges::find_if(to.roots, [&](const repository::RootInfo& candidate) {
-                        return candidate.uuid == root->uuid;
-                    }) != to.roots.end()
-                        ? &*std::ranges::find_if(to.roots, [&](const repository::RootInfo& candidate) {
-                            return candidate.uuid == root->uuid;
-                        })
-                        : nullptr;
-                }
                 metadata.type = repository::SnapshotEntryType::file;
                 metadata.size = file->size;
                 metadata.mtime_seconds = file->mtime_seconds;
@@ -268,15 +261,6 @@ domain::Result<DiffReport> diff_snapshots(
                         return candidate.index == directory->root;
                     })
                     : nullptr;
-                if (root != nullptr) {
-                    other_root = std::ranges::find_if(to.roots, [&](const repository::RootInfo& candidate) {
-                        return candidate.uuid == root->uuid;
-                    }) != to.roots.end()
-                        ? &*std::ranges::find_if(to.roots, [&](const repository::RootInfo& candidate) {
-                            return candidate.uuid == root->uuid;
-                        })
-                        : nullptr;
-                }
                 metadata.type = repository::SnapshotEntryType::directory;
                 metadata.mtime_seconds = directory->mtime_seconds;
                 metadata.mtime_nanoseconds = directory->mtime_nanoseconds;
@@ -294,15 +278,6 @@ domain::Result<DiffReport> diff_snapshots(
                         return candidate.index == link->root;
                     })
                     : nullptr;
-                if (root != nullptr) {
-                    other_root = std::ranges::find_if(to.roots, [&](const repository::RootInfo& candidate) {
-                        return candidate.uuid == root->uuid;
-                    }) != to.roots.end()
-                        ? &*std::ranges::find_if(to.roots, [&](const repository::RootInfo& candidate) {
-                            return candidate.uuid == root->uuid;
-                        })
-                        : nullptr;
-                }
                 const auto parsed = symlink_metadata(*link, *id_key);
                 if (!parsed) {
                     return std::unexpected(parsed.error());
@@ -312,7 +287,7 @@ domain::Result<DiffReport> diff_snapshots(
             } else {
                 continue;
             }
-            if (!root || !other_root) {
+            if (!root) {
                 return std::unexpected(Error{ErrorCode::integrity, "snapshot root identity mismatch"});
             }
             auto previous = additions ? left_index->find(root->uuid, path) : right_index->find(root->uuid, path);
@@ -347,11 +322,11 @@ domain::Result<DiffReport> diff_snapshots(
         }
         return {};
     };
-    auto result = compare(*right_summary, *left_summary, true);
+    auto result = compare(*right_summary, true);
     if (!result) {
         return std::unexpected(result.error());
     }
-    result = compare(*left_summary, *right_summary, false);
+    result = compare(*left_summary, false);
     if (!result) {
         return std::unexpected(result.error());
     }

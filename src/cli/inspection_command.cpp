@@ -293,6 +293,7 @@ int run_snapshot_diff_command(
     std::uint64_t left,
     std::uint64_t right
 ) {
+    warn_lockless_repository(options.repo_read_only);
     if (options.config.json && options.ndjson) {
         return report_error(Error{ErrorCode::usage, "--json and --ndjson are mutually exclusive"});
     }
@@ -335,7 +336,14 @@ int run_snapshot_diff_command(
         }
         return {};
     };
-    const auto report = application::diff_snapshots(options.repository, *password, left, right, sink);
+    const auto report = application::diff_snapshots(
+        options.repository,
+        *password,
+        left,
+        right,
+        sink,
+        options.repo_read_only
+    );
     if (!report) {
         return report_error(report.error());
     }

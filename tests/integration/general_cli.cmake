@@ -42,6 +42,26 @@ if(NOT discover_result EQUAL 0 OR NOT discover_output MATCHES "1  complete")
 endif()
 
 execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env ${environment}
+        "${CPCP_EXECUTABLE}" backup add "${source}"
+    RESULT_VARIABLE second_backup_result
+    ERROR_VARIABLE second_backup_error
+)
+if(NOT second_backup_result EQUAL 0)
+    message(FATAL_ERROR "Second environment-based backup failed: ${second_backup_error}")
+endif()
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" snapshot diff 1 2 --repo "${repo}"
+        --password-file "${password}" --repo-read-only
+    RESULT_VARIABLE diff_result
+    OUTPUT_VARIABLE diff_output
+    ERROR_VARIABLE diff_error
+)
+if(NOT diff_result EQUAL 0 OR NOT diff_error MATCHES "without locks")
+    message(FATAL_ERROR "Read-only snapshot diff failed: ${diff_result} ${diff_error}")
+endif()
+
+execute_process(
     COMMAND "${CPCP_EXECUTABLE}" --plain --no-color --quiet help
     RESULT_VARIABLE help_result
     OUTPUT_VARIABLE help_output

@@ -1,0 +1,196 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag pointing at current main
+        required: true
+        type: string
+      prerelease:
+        description: Mark the GitHub release as a prerelease
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.identity.outputs.commit }}
+      version: ${{ steps.identity.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          fetch-depth: 0
+      - id: identity
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          python3 -c 'import re, sys; sys.exit(0 if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", sys.argv[1]) else 1)' "$TAG"
+          tag_commit="$(git rev-parse "$TAG^{commit}")"
+          main_commit="$(git rev-parse origin/main)"
+          test "$tag_commit" = "$main_commit"
+          version="$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["version-string"])')"
+          test "$TAG" = "v$version"
+          echo "commit=$tag_commit" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            architecture: x64
+            triplet: x64-linux
+            binary: cpcp
+            python: python3
+          - os: windows-2025
+            platform: windows
+            architecture: x64
+            triplet: x64-mingw-static
+            binary: cpcp.exe
+            python: python
+          - os: macos-15-arm64
+            platform: macos
+            architecture: arm64
+            triplet: arm64-osx
+            binary: cpcp
+            python: python3
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Install Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y autoconf autoconf-archive automake libtool pkg-config
+
+      - name: Install macOS build prerequisites
+        if: runner.os == 'macOS'
+        run: brew install autoconf autoconf-archive automake libtool pkg-config
+
+      - name: Bootstrap vcpkg on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          baseline="$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')"
+          git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout "$baseline"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: Bootstrap vcpkg on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $baseline = python -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])'
+          git clone https://github.com/microsoft/vcpkg.git "$env:VCPKG_ROOT"
+          git -C "$env:VCPKG_ROOT" checkout "$baseline"
+          & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics
+
+      - name: Set source date on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$TAG^{commit}")" >> "$GITHUB_ENV"
+
+      - name: Set source date on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $epoch = git show -s --format=%ct "$env:TAG^{commit}"
+          "SOURCE_DATE_EPOCH=$epoch" | Out-File -FilePath "$env:GITHUB_ENV" -Append
+
+      - name: Configure Release
+        run: cmake --preset release -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
+
+      - name: Build and discover tests
+        run: cmake --build --preset release
+
+      - name: Test Release
+        run: ctest --preset release
+
+      - name: Rebuild independently in a different directory
+        run: |
+          cmake --preset release -B build/reproducible -DBUILD_TESTING=OFF -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
+          cmake --build build/reproducible --target cpcp
+          cmake -E compare_files build/release/${{ matrix.binary }} build/reproducible/${{ matrix.binary }}
+
+      - name: Package deterministic archive
+        run: >-
+          ${{ matrix.python }} tools/package_release.py
+          --source-dir .
+          --build-dir build/release
+          --binary build/release/${{ matrix.binary }}
+          --output-dir dist
+          --platform ${{ matrix.platform }}
+          --architecture ${{ matrix.architecture }}
+          --version ${{ needs.validate.outputs.version }}
+          --commit ${{ needs.validate.outputs.commit }}
+          --triplet ${{ matrix.triplet }}
+
+      - name: Upload release package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: package-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs:
+      - validate
+      - build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify and publish release assets
+        shell: bash
+        run: |
+          cd dist
+          sha256sum cpcp-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cd ..
+          cat > release-notes.md <<EOF
+          cpcp ${TAG} binaries for public testing.
+
+          The source tag is ${TAG}; every Release binary passed the native test suite and a same-environment rebuild comparison. The archives contain licenses, build information, the reference recoverer, and the platform durability limitations.
+
+          cpcp has not received an independent security audit. Do not use it as the only copy of important data. See the platform durability contract before selecting storage.
+          EOF
+          prerelease_args=()
+          if [[ "${{ inputs.prerelease }}" == "true" ]]; then
+            prerelease_args+=(--prerelease)
+          fi
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "cpcp $TAG" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            --latest=false \
+            "${prerelease_args[@]}"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY"

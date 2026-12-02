@@ -36,6 +36,10 @@ The current implementation provides authenticated repository configuration, encr
 
 See `docs/DESIGN.md`, `docs/CORE_FORMAT.md`, `docs/COMPRESSION.md`, `docs/JOURNAL_FORMAT.md`, `docs/VALIDATION_CACHE_FORMAT.md`, `docs/KEY_MANAGEMENT.md`, `docs/METADATA.md`, and `docs/PLATFORM_DURABILITY.md`.
 
+## Prebuilt public-test binaries
+
+The [GitHub Releases](https://github.com/gengyunmaster/cpcp/releases) page provides Linux x86-64, Windows x86-64, and macOS ARM64 archives with checksums, build information, licenses, and the independent recovery tool. The manual Release workflow runs native Release tests and a byte-for-byte rebuild comparison on each platform. See `docs/REPRODUCIBLE_BUILDS.md` for reproduction instructions and the limits of that guarantee.
+
 Key-slot management includes `repo passwd`, additional passwords, high-entropy recovery keys, removal safeguards, and `repo rotate-epoch`. Slot changes do not revoke older configuration copies.
 
 ## Build

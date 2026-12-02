@@ -67,6 +67,7 @@ Digest finalize(crypto_auth_hmacsha256_state& state) {
         &state,
         reinterpret_cast<unsigned char*>(digest.data())
     );
+    sodium_memzero(&state, sizeof(state));
     return digest;
 }
 

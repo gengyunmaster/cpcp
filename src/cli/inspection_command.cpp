@@ -297,7 +297,11 @@ int run_snapshot_diff_command(
     if (options.config.json && options.ndjson) {
         return report_error(Error{ErrorCode::usage, "--json and --ndjson are mutually exclusive"});
     }
-    auto password = application::read_password(options.config.password_file, !options.config.json && !options.ndjson);
+    auto password = application::read_password(
+        options.config.password_file,
+        !options.config.json && !options.ndjson,
+        options.config.password_fd
+    );
     if (!password) {
         return report_error(password.error());
     }

@@ -93,5 +93,13 @@ if(NOT WIN32)
     if(NOT fd_result EQUAL 0)
         message(FATAL_ERROR "Inherited password descriptor failed: ${fd_result} ${fd_error}")
     endif()
+    execute_process(
+        COMMAND bash -c "\"${CPCP_EXECUTABLE}\" snapshot diff 1 2 --repo \"${repo}\" --password-fd 3 3< \"${password}\""
+        RESULT_VARIABLE diff_fd_result
+        ERROR_VARIABLE diff_fd_error
+    )
+    if(NOT diff_fd_result EQUAL 0)
+        message(FATAL_ERROR "Snapshot diff password descriptor failed: ${diff_fd_result} ${diff_fd_error}")
+    endif()
 endif()
 file(REMOVE_RECURSE "${root}")

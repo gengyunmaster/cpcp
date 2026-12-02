@@ -6,11 +6,13 @@
 #include "crypto/password.hpp"
 #include "platform/binary_file.hpp"
 #include "platform/lock.hpp"
+#include "repository/chunk_store.hpp"
 #include "repository/snapshot.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <system_error>
 
@@ -28,26 +30,47 @@ Bytes text_bytes(const std::string& text) {
     return Bytes(view.begin(), view.end());
 }
 
-std::filesystem::path find_snapshot(
-    const std::filesystem::path& repository,
+domain::Result<std::optional<std::filesystem::path>> find_snapshot(
+    const std::filesystem::path& directory,
     std::uint64_t generation,
     const std::string& extension
 ) {
-    const auto prefix = repository::snapshot_basename(generation, domain::Uuid{}).substr(0, 16);
-    for (const auto& entry : std::filesystem::directory_iterator(repository / "snapshots") ) {
-        if (entry.path().extension() == extension
-            && entry.path().filename().string().starts_with(prefix + "-")) {
-            return entry.path();
+    const auto prefix = repository::snapshot_basename(generation, domain::Uuid{}).substr(0, 16) + "-";
+    std::optional<std::filesystem::path> found;
+    std::error_code error;
+    std::filesystem::directory_iterator iterator(directory, error);
+    const auto end = std::filesystem::directory_iterator();
+    while (!error && iterator != end) {
+        const auto path = iterator->path();
+        const auto matches = path.extension() == extension
+            && path.filename().string().starts_with(prefix);
+        if (matches) {
+            const auto status = iterator->symlink_status(error);
+            if (error || !std::filesystem::is_regular_file(status)
+                || std::filesystem::is_symlink(status)) {
+                return std::unexpected(Error{ErrorCode::integrity, "snapshot object is not a regular non-symlink file"});
+            }
+            if (found) {
+                return std::unexpected(Error{ErrorCode::integrity, "snapshot generation is ambiguous"});
+            }
+            found = path;
         }
+        iterator.increment(error);
     }
-    throw std::invalid_argument("snapshot generation was not found");
+    if (error) {
+        return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
+    }
+    return found;
 }
 
-domain::Uuid snapshot_uuid(const std::filesystem::path& path) {
+domain::Result<domain::Uuid> snapshot_uuid(const std::filesystem::path& path) {
     const auto filename = path.filename().string();
     const auto separator = filename.find('-');
     const auto extension = filename.rfind('.');
-    return domain::hex_decode<16>(filename.substr(separator + 1, extension - separator - 1)).value();
+    if (separator == std::string::npos || extension == std::string::npos || extension < separator) {
+        return std::unexpected(Error{ErrorCode::integrity, "invalid snapshot filename"});
+    }
+    return domain::hex_decode<16>(filename.substr(separator + 1, extension - separator - 1));
 }
 
 domain::Result<void> write_maintenance_record(
@@ -119,11 +142,27 @@ domain::Result<RecoveryReport> quarantine_path(
 ) {
     RecoveryReport report;
     report.moved.emplace_back(source, target);
+    std::error_code error;
+    const auto source_exists = std::filesystem::exists(source, error);
+    if (error) {
+        return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
+    }
+    const auto target_exists = std::filesystem::exists(target, error);
+    if (error) {
+        return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
+    }
+    if (!source_exists) {
+        if (target_exists) {
+            return report;
+        }
+        return std::unexpected(Error{ErrorCode::permanent_io, "object to quarantine does not exist"});
+    }
+    const auto status = std::filesystem::symlink_status(source, error);
+    if (error || !std::filesystem::is_regular_file(status) || std::filesystem::is_symlink(status)) {
+        return std::unexpected(Error{ErrorCode::integrity, "object to quarantine is not a regular non-symlink file"});
+    }
     if (dry_run) {
         return report;
-    }
-    if (!std::filesystem::exists(source)) {
-        return std::unexpected(Error{ErrorCode::permanent_io, "object to quarantine does not exist"});
     }
     auto recorded = write_maintenance_record(
         repository,
@@ -189,54 +228,82 @@ domain::Result<RecoveryReport> quarantine_snapshot(
         return std::unexpected(locks.error());
     }
 
-    RecoveryReport report;
-    try {
-        const auto summary = find_snapshot(repository, generation, ".summary");
-        const auto main = find_snapshot(repository, generation, ".snap");
-        const auto id = repository::snapshot_basename(generation, snapshot_uuid(summary));
-        const auto summary_target = repository / "quarantine" / (id + ".summary");
-        const auto main_target = repository / "quarantine" / (id + ".snap");
-        report.moved.emplace_back(summary, summary_target);
-        report.moved.emplace_back(main, main_target);
-        if (dry_run) {
-            return report;
+    const auto locate = [&](const std::string& extension) -> domain::Result<std::filesystem::path> {
+        auto active = find_snapshot(repository / "snapshots", generation, extension);
+        if (!active) {
+            return std::unexpected(active.error());
         }
-        auto recorded = write_maintenance_record(
-            repository,
-            unlocked->master_key,
-            "snapshot",
-            std::to_string(generation),
-            "withdrawing-summary",
-            std::vector<std::filesystem::path>{summary, main},
-            std::vector<std::filesystem::path>{summary_target, main_target}
-        );
-        if (!recorded) {
-            return std::unexpected(recorded.error());
+        auto isolated = find_snapshot(repository / "quarantine", generation, extension);
+        if (!isolated) {
+            return std::unexpected(isolated.error());
         }
-        auto moved = platform::publish_no_replace(summary, summary_target);
-        if (!moved) {
-            return std::unexpected(moved.error());
+        if (*active && *isolated) {
+            return std::unexpected(Error{ErrorCode::conflict, "snapshot exists in both active and quarantined locations"});
         }
-        auto synced = platform::sync_directory(repository / "snapshots");
-        if (!synced) {
-            return std::unexpected(synced.error());
+        if (!*active && !*isolated) {
+            return std::unexpected(Error{ErrorCode::permanent_io, "snapshot generation was not found"});
         }
-        moved = platform::publish_no_replace(main, main_target);
-        if (!moved) {
-            return std::unexpected(moved.error());
-        }
-        synced = platform::sync_directory(repository / "snapshots");
-        if (!synced) {
-            return std::unexpected(synced.error());
-        }
-        synced = platform::sync_directory(repository / "quarantine");
-        if (!synced) {
-            return std::unexpected(synced.error());
-        }
-        return report;
-    } catch (const std::exception& error) {
-        return std::unexpected(Error{ErrorCode::permanent_io, error.what()});
+        return *active ? **active : **isolated;
+    };
+    const auto summary_result = locate(".summary");
+    const auto main_result = locate(".snap");
+    if (!summary_result) {
+        return std::unexpected(summary_result.error());
     }
+    if (!main_result) {
+        return std::unexpected(main_result.error());
+    }
+    const auto& summary = *summary_result;
+    const auto& main = *main_result;
+    const auto summary_id = snapshot_uuid(summary);
+    const auto main_id = snapshot_uuid(main);
+    if (!summary_id || !main_id || *summary_id != *main_id) {
+        return std::unexpected(Error{ErrorCode::integrity, "snapshot pair has inconsistent UUIDs"});
+    }
+    const auto id = repository::snapshot_basename(generation, *summary_id);
+    const auto summary_target = repository / "quarantine" / (id + ".summary");
+    const auto main_target = repository / "quarantine" / (id + ".snap");
+    RecoveryReport report;
+    report.moved.emplace_back(summary, summary_target);
+    report.moved.emplace_back(main, main_target);
+    if (dry_run || (summary == summary_target && main == main_target)) {
+        return report;
+    }
+    const auto recorded = write_maintenance_record(
+        repository,
+        unlocked->master_key,
+        "snapshot",
+        std::to_string(generation),
+        "withdrawing-summary",
+        {summary, main},
+        {summary_target, main_target}
+    );
+    if (!recorded) {
+        return std::unexpected(recorded.error());
+    }
+    const auto move = [&](const std::filesystem::path& source, const std::filesystem::path& target) -> domain::Result<void> {
+        if (source == target) {
+            return {};
+        }
+        const auto moved = platform::publish_no_replace(source, target);
+        if (!moved) {
+            return moved;
+        }
+        const auto source_synced = platform::sync_directory(source.parent_path());
+        if (!source_synced) {
+            return source_synced;
+        }
+        return platform::sync_directory(target.parent_path());
+    };
+    const auto summary_moved = move(summary, summary_target);
+    if (!summary_moved) {
+        return std::unexpected(summary_moved.error());
+    }
+    const auto main_moved = move(main, main_target);
+    if (!main_moved) {
+        return std::unexpected(main_moved.error());
+    }
+    return report;
 }
 
 domain::Result<repository::SnapshotSummary> repair_summary(
@@ -259,7 +326,14 @@ domain::Result<repository::SnapshotSummary> repair_summary(
 
     repository::SnapshotSummary recovered;
     try {
-        const auto main = find_snapshot(repository, generation, ".snap");
+        const auto located = find_snapshot(repository / "snapshots", generation, ".snap");
+        if (!located) {
+            return std::unexpected(located.error());
+        }
+        if (!*located) {
+            return std::unexpected(Error{ErrorCode::permanent_io, "snapshot generation was not found"});
+        }
+        const auto& main = **located;
         storage::SessionSpoolReader reader;
         const auto opened = reader.open(main, *snapshot_key, crypto::SnapshotContext{}, crypto::StreamDomain::snapshot);
         if (!opened) {
@@ -302,11 +376,11 @@ domain::Result<repository::SnapshotSummary> repair_summary(
                     return std::unexpected(stats.error());
                 }
                 recovered.stats = *stats;
-                const auto document = domain::parse_bounded_json((*record)->plaintext);
-                if (!document) {
-                    return std::unexpected(document.error());
+                const auto status = repository::parse_final_status(**record);
+                if (!status) {
+                    return std::unexpected(status.error());
                 }
-                recovered.status = document->at("status").get<std::string>();
+                recovered.status = *status;
                 break;
             }
             default:
@@ -315,11 +389,49 @@ domain::Result<repository::SnapshotSummary> repair_summary(
         }
         recovered.context = reader.context();
         recovered.session_uuid = reader.context().session_uuid;
-        recovered.main_ciphertext_digest = reader.ciphertext_digest().value();
+        const auto digest = reader.ciphertext_digest();
+        if (!digest) {
+            return std::unexpected(digest.error());
+        }
+        recovered.main_ciphertext_digest = *digest;
         recovered.main_stored_length = reader.stored_length();
+        if (main != repository::snapshot_main_path(repository, recovered)
+            || recovered.context.repository_uuid != unlocked->config.repository_uuid) {
+            return std::unexpected(Error{ErrorCode::integrity, "recovered snapshot identity does not match its filename or repository"});
+        }
+        auto store = repository::ChunkStore::create(repository, unlocked->config, unlocked->master_key);
+        if (!store) {
+            return std::unexpected(store.error());
+        }
+        const auto valid = verify_snapshot_manifest(
+            repository,
+            unlocked->config,
+            unlocked->master_key,
+            recovered,
+            *store,
+            false
+        );
+        if (!valid) {
+            return std::unexpected(valid.error());
+        }
 
         const auto summary_path = snapshot_summary_path(repository, recovered);
         if (std::filesystem::exists(summary_path)) {
+            const auto existing = repository::read_snapshot_summary(summary_path, *snapshot_key);
+            if (existing && existing->context == recovered.context
+                && existing->main_ciphertext_digest == recovered.main_ciphertext_digest) {
+                const auto existing_valid = verify_snapshot_manifest(
+                    repository,
+                    unlocked->config,
+                    unlocked->master_key,
+                    *existing,
+                    *store,
+                    false
+                );
+                if (existing_valid) {
+                    return *existing;
+                }
+            }
             const auto target = repository / "quarantine"
                 / (repository::snapshot_basename(generation, recovered.context.snapshot_uuid) + ".summary");
             auto quarantined = quarantine_path(
@@ -364,6 +476,10 @@ domain::Result<void> repair_config(
     const std::filesystem::path& repository,
     const crypto::SecretBytes& password
 ) {
+    const auto locks = platform::RepositoryLocks::maintenance(repository);
+    if (!locks) {
+        return std::unexpected(locks.error());
+    }
     auto unlocked = repository::load_config(repository, password);
     if (!unlocked) {
         return std::unexpected(unlocked.error());
@@ -371,32 +487,7 @@ domain::Result<void> repair_config(
     if (!unlocked->degraded_redundancy) {
         return {};
     }
-    auto locks = platform::RepositoryLocks::maintenance(repository);
-    if (!locks) {
-        return std::unexpected(locks.error());
-    }
-    const std::filesystem::path paths[] = {
-        repository / "cpcp.config.json",
-        repository / "cpcp.config.backup.json",
-    };
-    for (const auto& path : paths) {
-        if (std::filesystem::exists(path)) {
-            const auto target = repository / "quarantine" / path.filename();
-            const auto quarantined = quarantine_path(
-                repository,
-                unlocked->master_key,
-                "configuration",
-                path.filename().string(),
-                path,
-                target,
-                false
-            );
-            if (!quarantined) {
-                return std::unexpected(quarantined.error());
-            }
-        }
-    }
-    return repository::write_new_config_replicas(repository, unlocked->config);
+    return repository::replace_config_replicas(repository, unlocked->config);
 }
 
 }

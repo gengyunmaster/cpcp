@@ -7,6 +7,7 @@
 
 #include <charconv>
 #include <iostream>
+#include <utility>
 
 namespace cpcp::cli {
 
@@ -47,12 +48,16 @@ int run_quarantine_command(
             if (!id) {
                 return report_error(id.error());
             }
-            report = application::quarantine_chunk(
+            auto result = application::quarantine_chunk(
                 options.repository,
                 *password,
                 *id,
                 options.dry_run
-            ).value();
+            );
+            if (!result) {
+                return report_error(result.error());
+            }
+            report = std::move(*result);
         } else if (selector.starts_with("snapshot:")) {
             const auto text = selector.substr(9);
             std::uint64_t generation = 0;
@@ -60,12 +65,16 @@ int run_quarantine_command(
             if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
                 return report_error(Error{ErrorCode::usage, "invalid snapshot generation"});
             }
-            report = application::quarantine_snapshot(
+            auto result = application::quarantine_snapshot(
                 options.repository,
                 *password,
                 generation,
                 options.dry_run
-            ).value();
+            );
+            if (!result) {
+                return report_error(result.error());
+            }
+            report = std::move(*result);
         } else {
             return report_error(Error{ErrorCode::usage, "quarantine selector must be chunk:<id> or snapshot:<generation>"});
         }

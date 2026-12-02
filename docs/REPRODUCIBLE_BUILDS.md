@@ -8,7 +8,7 @@ The manually triggered `Release` workflow builds three targets from one existing
 | --- | --- | --- | --- |
 | Linux x86-64 | `ubuntu-24.04` | `x64-linux` | `.tar.gz` |
 | Windows x86-64 | `windows-2025` with MinGW | `x64-mingw-static` | `.zip` |
-| macOS ARM64 | `macos-15-arm64` | `arm64-osx` | `.tar.gz` |
+| macOS ARM64 | `macos-15` | `arm64-osx` | `.tar.gz` |
 
 The tag must name the current `main` commit and match the project version. Each target runs the complete native Release test suite, builds `cpcp` again in a different directory with tests disabled, and requires byte-for-byte equality of the two executables. Publication is a separate job and runs only after every target succeeds.
 

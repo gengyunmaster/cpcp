@@ -62,7 +62,7 @@ jobs:
             triplet: x64-mingw-static
             binary: cpcp.exe
             python: python
-          - os: macos-15-arm64
+          - os: macos-15
             platform: macos
             architecture: arm64
             triplet: arm64-osx

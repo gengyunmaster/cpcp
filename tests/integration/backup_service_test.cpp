@@ -82,6 +82,8 @@ TEST_CASE("backup creates and reuses snapshots with deduplication") {
     REQUIRE(first.snapshot.stats.chunk_references == 3);
     REQUIRE(first.snapshot.stats.new_chunks == 2);
     REQUIRE(first.snapshot.stats.deduplicated_chunks == 1);
+    REQUIRE(first.snapshot.stats.current_validated_objects == 2);
+    REQUIRE(first.snapshot.stats.prior_evidence_objects == 0);
 #ifndef _WIN32
     REQUIRE(first.skipped_entries == 0);
     REQUIRE(first.snapshot.stats.symlinks == 1);
@@ -92,6 +94,8 @@ TEST_CASE("backup creates and reuses snapshots with deduplication") {
     REQUIRE(second.snapshot.context.generation == 2);
     REQUIRE(second.snapshot.stats.new_chunks == 0);
     REQUIRE(second.snapshot.stats.deduplicated_chunks == 3);
+    REQUIRE(second.snapshot.stats.current_validated_objects == 0);
+    REQUIRE(second.snapshot.stats.prior_evidence_objects == 2);
     REQUIRE(second.snapshot.context.lineage_uuid == first.snapshot.context.lineage_uuid);
 
     const auto unlocked = cpcp::repository::load_config(repository, password()).value();

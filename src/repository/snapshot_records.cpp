@@ -88,6 +88,12 @@ SnapshotStats parse_stats(const json& object) {
     if (object.contains("source_reused_files")) {
         stats.source_reused_files = require_uint_string(object, "source_reused_files");
     }
+    if (object.contains("current_validated_objects")) {
+        stats.current_validated_objects = require_uint_string(object, "current_validated_objects");
+    }
+    if (object.contains("prior_evidence_objects")) {
+        stats.prior_evidence_objects = require_uint_string(object, "prior_evidence_objects");
+    }
     stats.chunk_set_commitment = require_hex<32>(object, "chunk_set_commitment");
     if (object.contains("selection")) {
         const auto& selection = object.at("selection");

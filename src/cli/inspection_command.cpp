@@ -27,6 +27,8 @@ nlohmann::json stats_json(const repository::SnapshotStats& stats) {
         {"new_chunks", std::to_string(stats.new_chunks)},
         {"deduplicated_chunks", std::to_string(stats.deduplicated_chunks)},
         {"source_reused_files", std::to_string(stats.source_reused_files)},
+        {"current_validated_objects", std::to_string(stats.current_validated_objects)},
+        {"prior_evidence_objects", std::to_string(stats.prior_evidence_objects)},
     };
     if (stats.selection) {
         document["policy_skipped_entries"] = std::to_string(stats.selection->policy_skipped_entries);

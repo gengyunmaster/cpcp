@@ -144,6 +144,18 @@ std::vector<ValidatedObject> ChunkStore::validated_objects() const {
     return result;
 }
 
+ValidationCounts ChunkStore::validation_counts() const {
+    ValidationCounts result;
+    for (const auto& [id, check] : checks_) {
+        if (check.current_validated) {
+            ++result.current_validated;
+        } else if (check.validated) {
+            ++result.prior_evidence;
+        }
+    }
+    return result;
+}
+
 domain::Result<void> ChunkStore::check_metadata(const ChunkMetadata& chunk) {
     if (chunk.plaintext_length == 0 || chunk.plaintext_length > config_.chunk_size) {
         return std::unexpected(Error{ErrorCode::integrity, "invalid chunk plaintext length"});

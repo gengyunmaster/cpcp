@@ -102,6 +102,8 @@ struct SnapshotStats {
     std::uint64_t new_chunks = 0;
     std::uint64_t deduplicated_chunks = 0;
     std::uint64_t source_reused_files = 0;
+    std::uint64_t current_validated_objects = 0;
+    std::uint64_t prior_evidence_objects = 0;
     crypto::Digest chunk_set_commitment{};
     std::optional<SelectionStats> selection;
 };

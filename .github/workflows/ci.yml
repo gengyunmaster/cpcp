@@ -27,7 +27,7 @@ jobs:
           - os: macos-latest
             preset: dev
             triplet: arm64-osx
-          - os: macos-latest
+          - os: macos-15
             preset: release
             triplet: arm64-osx
     runs-on: ${{ matrix.os }}

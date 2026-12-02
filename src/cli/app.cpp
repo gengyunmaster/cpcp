@@ -139,7 +139,7 @@ int run(int argc, char** argv) {
     std::filesystem::path export_repository = default_repository;
     export_header->add_option("output", export_output, "Exported header path")->required();
     export_header->add_option("--repo", export_repository)
-        ->default_val(export_repository);
+        ->default_str(export_repository.string());
     add_password_options(export_header);
     export_header->callback([&] {
         command_result = run_export_header_command(
@@ -154,7 +154,7 @@ int run(int argc, char** argv) {
     std::filesystem::path import_repository = default_repository;
     import_header->add_option("header", import_path, "Header to import")->required();
     import_header->add_option("--repo", import_repository)
-        ->default_val(import_repository);
+        ->default_str(import_repository.string());
     add_password_options(import_header);
     import_header->callback([&] {
         command_result = run_import_header_command(
@@ -172,7 +172,7 @@ int run(int argc, char** argv) {
     application::BackupOptions backup_options;
     std::string unsupported_policy = "skip";
     add->add_option("paths", backup_roots, "Source root directories")->required()->expected(-1);
-    add->add_option("--repo", backup_repository)->default_val(backup_repository);
+    add->add_option("--repo", backup_repository)->default_str(backup_repository.string());
     add->add_flag("--revalidate-all", backup_options.revalidate_all, "Revalidate every referenced chunk");
     add->add_flag("--full-source-read", backup_options.full_source_read, "Read every source byte");
     add->add_flag("--cross-file-systems", backup_options.cross_file_systems, "Allow mounted filesystem traversal");
@@ -206,7 +206,7 @@ int run(int argc, char** argv) {
     std::string check_root;
     check->add_option("source", check_options.check.source, "Source directory or explicitly mapped restored tree")
         ->required();
-    check->add_option("--repo", check_options.repository)->default_val(check_options.repository);
+    check->add_option("--repo", check_options.repository)->default_str(check_options.repository.string());
     check->add_option("--snapshot", check_selector, "Snapshot generation, latest, or latest-complete")
         ->default_val(check_selector);
     check->add_option("--root", check_root, "Root selector: index:<n> or label:<name>");
@@ -225,7 +225,7 @@ int run(int argc, char** argv) {
     session_options.repository = default_repository;
     session_options.config = config_options;
     const auto add_session_options = [&](CLI::App* command) {
-        command->add_option("--repo", session_options.repository)->default_val(session_options.repository);
+        command->add_option("--repo", session_options.repository)->default_str(session_options.repository.string());
         command->add_option("--password-file", session_options.config.password_file);
         command->add_option("--password-fd", session_options.config.password_fd);
         command->add_flag("--json", session_options.config.json);
@@ -283,7 +283,7 @@ int run(int argc, char** argv) {
     inspection_options.repository = default_repository;
     inspection_options.config = config_options;
     const auto add_inspection_options = [&](CLI::App* command) {
-        command->add_option("--repo", inspection_options.repository)->default_val(inspection_options.repository);
+        command->add_option("--repo", inspection_options.repository)->default_str(inspection_options.repository.string());
         command->add_option("--password-file", inspection_options.config.password_file);
         command->add_option("--password-fd", inspection_options.config.password_fd);
         command->add_flag("--json", inspection_options.config.json);
@@ -436,7 +436,7 @@ int run(int argc, char** argv) {
     std::string quarantine_selector;
     quarantine->add_option("object", quarantine_selector)->required();
     quarantine->add_option("--repo", recovery_options.repository)
-        ->default_val(recovery_options.repository);
+        ->default_str(recovery_options.repository.string());
     quarantine->add_option("--password-file", recovery_options.config.password_file);
     quarantine->add_option("--password-fd", recovery_options.config.password_fd);
     quarantine->add_flag("--json", recovery_options.config.json);
@@ -450,7 +450,7 @@ int run(int argc, char** argv) {
     std::uint64_t repair_generation = 0;
     repair_summary->add_option("generation", repair_generation)->required();
     repair_summary->add_option("--repo", recovery_options.repository)
-        ->default_val(recovery_options.repository);
+        ->default_str(recovery_options.repository.string());
     repair_summary->add_option("--password-file", recovery_options.config.password_file);
     repair_summary->add_option("--password-fd", recovery_options.config.password_fd);
     repair_summary->add_flag("--json", recovery_options.config.json);
@@ -461,7 +461,7 @@ int run(int argc, char** argv) {
 
     auto* repair_config = repo->add_subcommand("repair-config", "Repair configuration replicas");
     repair_config->add_option("--repo", recovery_options.repository)
-        ->default_val(recovery_options.repository);
+        ->default_str(recovery_options.repository.string());
     repair_config->add_option("--password-file", recovery_options.config.password_file);
     repair_config->add_option("--password-fd", recovery_options.config.password_fd);
     repair_config->add_flag("--json", recovery_options.config.json);
@@ -473,7 +473,7 @@ int run(int argc, char** argv) {
     auto* forget = snapshot->add_subcommand("forget", "Retire a snapshot into trash");
     std::uint64_t forget_generation = 0;
     forget->add_option("generation", forget_generation)->required();
-    forget->add_option("--repo", recovery_options.repository)->default_val(recovery_options.repository);
+    forget->add_option("--repo", recovery_options.repository)->default_str(recovery_options.repository.string());
     forget->add_option("--password-file", recovery_options.config.password_file);
     forget->add_option("--password-fd", recovery_options.config.password_fd);
     forget->add_flag("--json", recovery_options.config.json);
@@ -486,7 +486,7 @@ int run(int argc, char** argv) {
     std::int64_t grace_seconds = 86400;
     auto* purge_quarantine = repo->add_subcommand("purge-quarantine", "Delete expired quarantined objects");
     purge_quarantine->add_option("--grace-seconds", grace_seconds)->default_val(grace_seconds);
-    purge_quarantine->add_option("--repo", recovery_options.repository)->default_val(recovery_options.repository);
+    purge_quarantine->add_option("--repo", recovery_options.repository)->default_str(recovery_options.repository.string());
     purge_quarantine->add_option("--password-file", recovery_options.config.password_file);
     purge_quarantine->add_option("--password-fd", recovery_options.config.password_fd);
     purge_quarantine->add_flag("--json", recovery_options.config.json);
@@ -498,7 +498,7 @@ int run(int argc, char** argv) {
 
     auto* gc = repo->add_subcommand("gc", "Move unreachable objects to trash and expire old trash");
     gc->add_option("--grace-seconds", grace_seconds)->default_val(grace_seconds);
-    gc->add_option("--repo", recovery_options.repository)->default_val(recovery_options.repository);
+    gc->add_option("--repo", recovery_options.repository)->default_str(recovery_options.repository.string());
     gc->add_option("--password-file", recovery_options.config.password_file);
     gc->add_option("--password-fd", recovery_options.config.password_fd);
     gc->add_flag("--json", recovery_options.config.json);
@@ -512,7 +512,7 @@ int run(int argc, char** argv) {
     key_options.repository = default_repository;
     key_options.password_file = default_password_file;
     const auto add_key_options = [&](CLI::App* command) {
-        command->add_option("--repo", key_options.repository)->default_val(key_options.repository);
+        command->add_option("--repo", key_options.repository)->default_str(key_options.repository.string());
         command->add_option("--password-file", key_options.password_file);
         command->add_option("--password-fd", key_options.password_fd);
         command->add_option("--new-password-file", key_options.new_password_file);

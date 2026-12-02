@@ -68,6 +68,7 @@ TEST_CASE("native binary files write flush and read exact bytes") {
     const auto metadata = timestamped.metadata().value();
     REQUIRE(metadata.mtime_seconds == -1);
     REQUIRE(metadata.mtime_nanoseconds == 500000000);
+    REQUIRE(cpcp::platform::volume_identity(path).value() == metadata.device);
 }
 
 #ifndef _WIN32

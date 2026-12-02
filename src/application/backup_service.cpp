@@ -363,15 +363,7 @@ std::string relative_path(const std::filesystem::path& root, const std::filesyst
 }
 
 std::uint64_t path_device(const std::filesystem::path& path) {
-#ifdef _WIN32
-    return std::hash<std::wstring>{}(path.root_path().generic_wstring());
-#else
-    struct stat status {};
-    if (stat(path.c_str(), &status) != 0) {
-        throw std::system_error(errno, std::generic_category());
-    }
-    return static_cast<std::uint64_t>(status.st_dev);
-#endif
+    return platform::volume_identity(path).value();
 }
 
 DirectoryInfo directory_info(std::uint32_t root, std::string path, const std::filesystem::path& native) {

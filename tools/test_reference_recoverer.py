@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -25,6 +26,8 @@ class RecovererTest:
         (self.source / "a.txt").write_bytes(b"hello")
         (self.source / "duplicate.txt").write_bytes(b"hello")
         (self.source / "sub" / "b.txt").write_bytes(b"world")
+        pattern = bytes(range(256))
+        (self.source / "many-chunks.bin").write_bytes(pattern * (17 * 1024 * 1024 // len(pattern)))
         os.symlink("a.txt", self.source / "link.txt")
         self.run(self.cpcp, "repo", "init", str(self.repo),
                  "--password-file", str(self.password),
@@ -56,17 +59,35 @@ class RecovererTest:
         self.temp.cleanup()
 
 
+def repository_digest(repository):
+    digest = hashlib.sha256()
+    for path in sorted(Path(repository).rglob("*")):
+        if path.is_file():
+            digest.update(path.relative_to(repository).as_posix().encode("utf-8"))
+            digest.update(path.read_bytes())
+    return digest.digest()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpcp", required=True)
     args = parser.parse_args()
     test = RecovererTest(args.cpcp)
     try:
+        for _ in range(8):
+            test.run(test.cpcp, "backup", "add", str(test.source),
+                     "--repo", str(test.repo), "--password-file", str(test.password))
+        (test.source / "generation.txt").write_bytes(b"snapshot-10")
+        test.run(test.cpcp, "backup", "add", str(test.source),
+                 "--repo", str(test.repo), "--password-file", str(test.password))
         restored = test.root / "restored"
+        repository_before = repository_digest(test.repo)
         test.recover(restored)
-        for relative in ("a.txt", "duplicate.txt", "empty.txt", "sub/b.txt"):
+        assert repository_digest(test.repo) == repository_before
+        for relative in ("a.txt", "duplicate.txt", "empty.txt", "sub/b.txt", "many-chunks.bin"):
             assert (restored / "source" / relative).read_bytes() == (test.source / relative).read_bytes(), relative
         assert os.readlink(restored / "source" / "link.txt") == "a.txt"
+        assert (restored / "source" / "generation.txt").read_bytes() == b"snapshot-10"
 
         recovery_result = test.run(
             test.cpcp, "repo", "key", "add-recovery-key",
@@ -89,13 +110,15 @@ def main():
         os.chmod(wrong, 0o600)
         test.recover(test.root / "wrong", wrong, expected=5)
 
-        chunk = next((test.repo / "chunks").glob("*/*/*"))
-        with chunk.open("r+b") as stream:
-            stream.seek(-1, os.SEEK_END)
-            value = stream.read(1)
-            stream.seek(-1, os.SEEK_END)
-            stream.write(bytes([value[0] ^ 1]))
-        test.recover(test.root / "tampered", expected=4)
+        for chunk in (test.repo / "chunks").glob("*/*/*"):
+            with chunk.open("r+b") as stream:
+                stream.seek(-1, os.SEEK_END)
+                value = stream.read(1)
+                stream.seek(-1, os.SEEK_END)
+                stream.write(bytes([value[0] ^ 1]))
+        tampered = test.root / "tampered"
+        test.recover(tampered, expected=4)
+        assert not (tampered / "source" / "a.txt").exists()
         print("Independent reference recoverer tests passed")
     finally:
         test.close()

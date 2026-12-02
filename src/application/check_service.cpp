@@ -1,6 +1,7 @@
 #include "application/check_service.hpp"
 
 #include "crypto/file_identity.hpp"
+#include "domain/path.hpp"
 #include "platform/cancellation.hpp"
 #include "platform/lock.hpp"
 #include "repository/chunk_store.hpp"
@@ -29,19 +30,7 @@ using repository::SnapshotPathMetadata;
 namespace {
 
 bool safe_relative(const std::string& path, bool allow_empty) {
-    if (path.empty()) {
-        return allow_empty;
-    }
-    const std::filesystem::path native(path);
-    if (native.is_absolute() || native.has_root_name()) {
-        return false;
-    }
-    for (const auto& component : native) {
-        if (component == ".." || component.empty()) {
-            return false;
-        }
-    }
-    return true;
+    return domain::valid_snapshot_path(path, allow_empty);
 }
 
 bool path_prefix(const std::filesystem::path& prefix, const std::filesystem::path& path) {

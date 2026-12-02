@@ -1,6 +1,7 @@
 #include "application/inspection_service.hpp"
 
 #include "crypto/file_identity.hpp"
+#include "domain/path.hpp"
 #include "repository/chunk_store.hpp"
 #include "repository/snapshot_index.hpp"
 #include "platform/binary_file.hpp"
@@ -41,38 +42,11 @@ struct RemoveFile {
     }
 };
 
-bool safe_label(const std::string& label) {
-    if (label.empty() || label == "." || label == ".." || label == "CON"
-        || label == "PRN" || label == "AUX" || label == "NUL") {
-        return false;
-    }
-    return label.find_first_of("/\\:") == std::string::npos
-        && label.front() != ' ' && label.back() != ' '
-        && label.front() != '.' && label.back() != '.';
-}
-
-bool safe_relative(const std::string& path, bool allow_empty) {
-    if (path.empty()) {
-        return allow_empty;
-    }
-    const std::filesystem::path native(path);
-    if (native.is_absolute() || native.has_root_name()) {
-        return false;
-    }
-    for (const auto& component : native) {
-        if (component == ".." || component.empty()) {
-            return false;
-        }
-    }
-    return true;
-}
-
 std::size_t path_depth(const std::string& path) {
-    if (path.empty() || path == ".") {
+    if (path.empty()) {
         return 0;
     }
-    const std::filesystem::path native(path);
-    return static_cast<std::size_t>(std::distance(native.begin(), native.end()));
+    return 1 + static_cast<std::size_t>(std::ranges::count(path, '/'));
 }
 
 bool same_stats(
@@ -146,7 +120,7 @@ domain::Result<std::uint64_t> verify_snapshot(
                 || (last_sequence && header->sequence <= *last_sequence)) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid or nested file header"});
             }
-            if (!safe_relative(header->path, false)) {
+            if (!domain::valid_snapshot_path(header->path, false)) {
                 return std::unexpected(Error{ErrorCode::integrity, "unsafe snapshot path"});
             }
             if (header->size > std::numeric_limits<std::uint64_t>::max() - logical_bytes) {
@@ -227,7 +201,7 @@ domain::Result<std::uint64_t> verify_snapshot(
         case crypto::RecordType::root: {
             auto root = repository::parse_root(**record);
             if (!root || !context_seen || !header_seen || current
-                || root_index >= summary.roots.size() || !safe_label(root->label)) {
+                || root_index >= summary.roots.size() || !domain::valid_snapshot_path(root->label, false)) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid root record"});
             }
             const auto& expected = summary.roots[root_index];
@@ -244,7 +218,7 @@ domain::Result<std::uint64_t> verify_snapshot(
                 || !std::ranges::any_of(summary.roots, [&](const repository::RootInfo& root) {
                     return root.index == directory->root;
                 })
-                || !safe_relative(directory->path, true)) {
+                || !domain::valid_snapshot_path(directory->path, true)) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid directory record"});
             }
             ++directories;
@@ -257,7 +231,7 @@ domain::Result<std::uint64_t> verify_snapshot(
                 || !std::ranges::any_of(summary.roots, [&](const repository::RootInfo& root) {
                     return root.index == skipped->root;
                 })
-                || !safe_relative(skipped->path, true)) {
+                || !domain::valid_snapshot_path(skipped->path, true)) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid policy-skip record"});
             }
             ++policy_skips;
@@ -270,7 +244,7 @@ domain::Result<std::uint64_t> verify_snapshot(
                 || !std::ranges::any_of(summary.roots, [&](const repository::RootInfo& root) {
                     return root.index == failure->root;
                 })
-                || !safe_relative(failure->path, true)) {
+                || !domain::valid_snapshot_path(failure->path, true)) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid snapshot failure record"});
             }
             ++failures;
@@ -283,7 +257,7 @@ domain::Result<std::uint64_t> verify_snapshot(
                 || !std::ranges::any_of(summary.roots, [&](const repository::RootInfo& root) {
                     return root.index == link->root;
                 })
-                || !safe_relative(link->path, false) || link->target.empty()) {
+                || !domain::valid_snapshot_path(link->path, false) || link->target.empty()) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid symlink record"});
             }
             ++symlinks;
@@ -296,7 +270,7 @@ domain::Result<std::uint64_t> verify_snapshot(
                 || ownership->root != last_completed->root
                 || ownership->path != last_completed->path
                 || ownership->mode != last_completed->mode
-                || !safe_relative(ownership->path, false)) {
+                || !domain::valid_snapshot_path(ownership->path, false)) {
                 return std::unexpected(Error{ErrorCode::integrity, "invalid ownership record"});
             }
             last_completed.reset();
@@ -365,36 +339,6 @@ domain::Result<std::uint64_t> verify_snapshot(
     return chunk_count;
 }
 
-std::string sanitize_component(const std::string& component) {
-    const auto reserved = [](std::string_view value) {
-        const auto dot = value.find('.');
-        auto base = std::string(value.substr(0, dot));
-        std::ranges::transform(base, base.begin(), [](unsigned char character) {
-            return static_cast<char>(std::toupper(character));
-        });
-        return base == "CON" || base == "PRN" || base == "AUX" || base == "NUL"
-            || (base.size() == 4 && base.starts_with("COM") && base[3] >= '1' && base[3] <= '9')
-            || (base.size() == 4 && base.starts_with("LPT") && base[3] >= '1' && base[3] <= '9');
-    };
-    std::string output;
-    for (std::size_t index = 0; index < component.size(); ++index) {
-        const auto value = static_cast<unsigned char>(component[index]);
-        const bool trailing = index + 1 == component.size()
-            && (value == '.' || value == ' ');
-        if (value == '%' || value < 32 || trailing
-            || std::string_view("<>:\"/\\|?*").find(static_cast<char>(value)) != std::string_view::npos
-            || (index == 0 && reserved(component))) {
-            constexpr char digits[] = "0123456789ABCDEF";
-            output.push_back('%');
-            output.push_back(digits[value >> 4U]);
-            output.push_back(digits[value & 15U]);
-        } else {
-            output.push_back(static_cast<char>(value));
-        }
-    }
-    return output.empty() ? "%00" : output;
-}
-
 std::string collision_key(std::string_view value, bool fold_case) {
     std::string key(value);
     if (fold_case) {
@@ -420,22 +364,35 @@ std::filesystem::path output_path(
         throw std::invalid_argument("snapshot root does not exist");
     }
     const auto& label = root_info->label;
-    if (label.empty() || label == "." || label == ".." || label.find('/') != std::string::npos
-        || !safe_relative(relative, true)) {
+    if (!domain::valid_snapshot_path(label, false) || label.contains('/')
+        || !domain::valid_snapshot_path(relative, true)) {
         throw std::invalid_argument("unsafe restore path");
     }
     auto output = destination;
-    if (!strip_root) {
-        output /= sanitize ? std::filesystem::path(sanitize_component(label)) : std::filesystem::path(label);
-    }
-    if (!relative.empty() && relative != ".") {
-        if (sanitize) {
-            for (const auto& component : std::filesystem::path(relative)) {
-                output /= sanitize_component(component.string());
-            }
-        } else {
-            output /= std::filesystem::path(relative);
+    const auto append = [&](std::string_view component) {
+#ifdef _WIN32
+        if (!sanitize && !domain::safe_windows_component(component)) {
+            throw std::invalid_argument("snapshot name is invalid on Windows; use --sanitize-names");
         }
+#endif
+        output /= sanitize
+            ? std::filesystem::path(domain::sanitize_path_component(component))
+            : std::filesystem::path(component);
+    };
+    if (!strip_root) {
+        append(label);
+    }
+    std::size_t begin = 0;
+    while (!relative.empty() && begin <= relative.size()) {
+        const auto end = relative.find('/', begin);
+        append(std::string_view(relative).substr(
+            begin,
+            end == std::string::npos ? end : end - begin
+        ));
+        if (end == std::string::npos) {
+            break;
+        }
+        begin = end + 1;
     }
     return output;
 }
@@ -795,7 +752,7 @@ domain::Result<RestoreReport> restore_snapshot(
     if (options.root && options.root_label) {
         return std::unexpected(Error{ErrorCode::usage, "root index and label are mutually exclusive"});
     }
-    if (options.path && !safe_relative(*options.path, false)) {
+    if (options.path && !domain::valid_snapshot_path(*options.path, false)) {
         return std::unexpected(Error{ErrorCode::usage, "restore path must remain relative to its root"});
     }
     if (options.path && !options.root && summary->roots.size() != 1) {
@@ -1346,7 +1303,7 @@ domain::Result<BrowseReport> browse_snapshot(
     if (options.root && options.root_label) {
         return std::unexpected(Error{ErrorCode::usage, "root index and label are mutually exclusive"});
     }
-    if (!options.path_prefix.empty() && !safe_relative(options.path_prefix, false)) {
+    if (!options.path_prefix.empty() && !domain::valid_snapshot_path(options.path_prefix, false)) {
         return std::unexpected(Error{ErrorCode::usage, "browse path must remain relative to its root"});
     }
     if (options.glob.size() > 512) {

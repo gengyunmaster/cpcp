@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <optional>
 #include <set>
 #include <system_error>
 
@@ -69,11 +70,22 @@ std::filesystem::path find_generation(
     const std::string& extension
 ) {
     const auto prefix = repository::snapshot_basename(generation, domain::Uuid{}).substr(0, 16) + "-";
+    std::optional<std::filesystem::path> found;
     for (const auto& entry : std::filesystem::directory_iterator(directory)) {
         if (entry.path().extension() == extension
             && entry.path().filename().string().starts_with(prefix)) {
-            return entry.path();
+            if (found) {
+                throw std::invalid_argument("snapshot generation is ambiguous");
+            }
+            const auto status = entry.symlink_status();
+            if (!std::filesystem::is_regular_file(status) || std::filesystem::is_symlink(status)) {
+                throw std::invalid_argument("snapshot object is not a regular non-symlink file");
+            }
+            found = entry.path();
         }
+    }
+    if (found) {
+        return *found;
     }
     throw std::invalid_argument("snapshot generation was not found");
 }
@@ -89,6 +101,7 @@ std::vector<std::filesystem::path> regular_files(const std::filesystem::path& ro
     if (error) {
         throw std::system_error(error);
     }
+    std::ranges::sort(files);
     return files;
 }
 
@@ -118,6 +131,7 @@ domain::Result<LifecycleReport> delete_expired(
     bool dry_run
 ) {
     LifecycleReport report;
+    std::set<std::filesystem::path> affected_directories;
     for (const auto& path : regular_files(root)) {
         if (!expired(path, grace)) {
             continue;
@@ -125,25 +139,46 @@ domain::Result<LifecycleReport> delete_expired(
         report.deleted.push_back(path);
         if (!dry_run) {
             std::error_code error;
-            std::filesystem::remove(path, error);
-            if (error) {
-                return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
+            const auto removed = std::filesystem::remove(path, error);
+            if (error || !removed) {
+                return std::unexpected(Error{ErrorCode::permanent_io, "could not delete expired object: " + path.string()});
             }
+            affected_directories.insert(path.parent_path());
         }
     }
     if (!dry_run) {
+        std::vector<std::filesystem::path> directories;
         std::error_code error;
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(root, error)) {
-            if (entry.is_directory()) {
-                std::filesystem::remove(entry.path(), error);
+        std::filesystem::recursive_directory_iterator iterator(root, error);
+        const auto end = std::filesystem::recursive_directory_iterator();
+        while (!error && iterator != end) {
+            if (iterator->is_directory()) {
+                directories.push_back(iterator->path());
             }
+            iterator.increment(error);
         }
         if (error) {
             return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
         }
-        const auto synced = platform::sync_directory(root);
-        if (!synced) {
-            return std::unexpected(synced.error());
+        std::ranges::sort(directories, [](const auto& left, const auto& right) {
+            return left.native().size() > right.native().size();
+        });
+        for (const auto& directory : directories) {
+            std::filesystem::remove(directory, error);
+            if (error) {
+                return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
+            }
+            affected_directories.insert(directory.parent_path());
+        }
+        affected_directories.insert(root);
+        for (const auto& directory : affected_directories) {
+            if (!std::filesystem::is_directory(directory)) {
+                continue;
+            }
+            const auto synced = platform::sync_directory(directory);
+            if (!synced) {
+                return std::unexpected(synced.error());
+            }
         }
     }
     return report;
@@ -161,13 +196,13 @@ domain::Result<LifecycleReport> forget_snapshot(
     if (!dry_run && !confirmed) {
         return std::unexpected(Error{ErrorCode::usage, "forgetting a snapshot requires --yes"});
     }
-    const auto unlocked = repository::load_config(repository, password);
-    if (!unlocked) {
-        return std::unexpected(unlocked.error());
-    }
     const auto locks = platform::RepositoryLocks::maintenance(repository);
     if (!locks) {
         return std::unexpected(locks.error());
+    }
+    const auto unlocked = repository::load_config(repository, password);
+    if (!unlocked) {
+        return std::unexpected(unlocked.error());
     }
     LifecycleReport report;
     try {
@@ -180,6 +215,11 @@ domain::Result<LifecycleReport> forget_snapshot(
         };
         const auto summary = locate(".summary");
         const auto main = locate(".snap");
+        const auto identity = summary.stem().string();
+        if (identity != main.stem().string() || identity.size() != 49
+            || !domain::hex_decode<16>(identity.substr(17))) {
+            return std::unexpected(Error{ErrorCode::integrity, "snapshot retirement pair has inconsistent identities"});
+        }
         const auto summary_target = repository / "trash" / summary.filename();
         const auto main_target = repository / "trash" / main.filename();
         if (!dry_run && (summary != summary_target || main != main_target)) {
@@ -217,13 +257,13 @@ domain::Result<LifecycleReport> purge_quarantine(
     if (grace.count() < 0 || (!dry_run && !confirmed)) {
         return std::unexpected(Error{ErrorCode::usage, "quarantine purge requires a nonnegative grace period and --yes"});
     }
-    const auto unlocked = repository::load_config(repository, password);
-    if (!unlocked) {
-        return std::unexpected(unlocked.error());
-    }
     const auto locks = platform::RepositoryLocks::maintenance(repository);
     if (!locks) {
         return std::unexpected(locks.error());
+    }
+    const auto unlocked = repository::load_config(repository, password);
+    if (!unlocked) {
+        return std::unexpected(unlocked.error());
     }
     return delete_expired(repository / "quarantine", grace, dry_run);
 }
@@ -238,13 +278,13 @@ domain::Result<LifecycleReport> collect_garbage(
     if (grace.count() < 0 || (!dry_run && !confirmed)) {
         return std::unexpected(Error{ErrorCode::usage, "garbage collection requires a nonnegative grace period and --yes"});
     }
-    const auto unlocked = repository::load_config(repository, password);
-    if (!unlocked) {
-        return std::unexpected(unlocked.error());
-    }
     const auto locks = platform::RepositoryLocks::maintenance(repository);
     if (!locks) {
         return std::unexpected(locks.error());
+    }
+    const auto unlocked = repository::load_config(repository, password);
+    if (!unlocked) {
+        return std::unexpected(unlocked.error());
     }
     try {
         if (!regular_files(repository / "quarantine").empty()) {
@@ -293,6 +333,9 @@ domain::Result<LifecycleReport> collect_garbage(
         }
 
         auto report = delete_expired(repository / "trash", grace, dry_run);
+        if (!report) {
+            return std::unexpected(report.error());
+        }
         for (const auto& path : regular_files(repository / "chunks")) {
             const auto id = path.filename().string();
             if (reachable.contains(id)) {

@@ -69,6 +69,32 @@ TEST_CASE("snapshot retirement and two-phase garbage collection preserve reachab
     std::filesystem::remove_all(root);
 }
 
+TEST_CASE("garbage collection removes nested expired trash safely") {
+    const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "lifecycle-nested-trash-test";
+    std::filesystem::remove_all(root);
+    const auto repository = root / "repo";
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+    const auto nested = repository / "trash" / "nested" / "child";
+    std::filesystem::create_directories(nested);
+    std::ofstream(nested / "old.bin") << "old";
+
+    const auto collected = cpcp::application::collect_garbage(
+        repository,
+        password(),
+        std::chrono::seconds(0),
+        false,
+        true
+    ).value();
+
+    REQUIRE(collected.deleted.size() == 1);
+    REQUIRE(std::filesystem::is_directory(repository / "trash"));
+    REQUIRE(std::filesystem::is_empty(repository / "trash"));
+    std::filesystem::remove_all(root);
+}
+
 TEST_CASE("quarantine and incomplete sessions block garbage collection") {
     const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "lifecycle-blocked-test";
     std::filesystem::remove_all(root);

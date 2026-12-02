@@ -364,7 +364,7 @@ std::string relative_path(const std::filesystem::path& root, const std::filesyst
 
 std::uint64_t path_device(const std::filesystem::path& path) {
 #ifdef _WIN32
-    return std::hash<std::wstring>{}(path.root_path().wstring());
+    return std::hash<std::wstring>{}(path.root_path().generic_wstring());
 #else
     struct stat status {};
     if (stat(path.c_str(), &status) != 0) {

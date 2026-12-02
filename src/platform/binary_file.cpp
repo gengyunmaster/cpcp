@@ -108,7 +108,7 @@ domain::Result<BinaryFile> BinaryFile::open_read(const std::filesystem::path& pa
     HANDLE handle = CreateFileW(
         path.c_str(),
         GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,

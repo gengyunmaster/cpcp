@@ -100,6 +100,10 @@ TEST_CASE("native readers coexist with an open journal writer") {
     REQUIRE(actual == value);
     REQUIRE(reader.close());
     REQUIRE(writer.close());
+
+    auto retained = BinaryFile::open_read(path).value();
+    REQUIRE(std::filesystem::remove(path));
+    REQUIRE(retained.close());
 }
 
 TEST_CASE("native no-replace publication preserves an existing destination") {

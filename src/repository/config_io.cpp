@@ -176,7 +176,10 @@ domain::Result<UnlockedConfig> load_config(
             return std::unexpected(std::move(*read_error));
         }
         if (!any_present) {
-            return std::unexpected(Error{ErrorCode::permanent_io, "no repository configuration replica exists"});
+            return std::unexpected(Error{
+                ErrorCode::permanent_io,
+                "no repository configuration replica exists under " + repository.string(),
+            });
         }
         return std::unexpected(Error{
             ErrorCode::authentication,

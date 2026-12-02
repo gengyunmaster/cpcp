@@ -431,7 +431,7 @@ A general `CPCP_PASSWORD` environment variable is intentionally omitted because 
 
 `--password-fd` has platform-specific semantics. On POSIX it is an inherited file descriptor. On Windows it is a C runtime descriptor backed by an explicitly inheritable OS handle, not a numeric `HANDLE` value; the parent is responsible for handle inheritance and the integration tests must cover it. Unsupported inheritance configurations fail rather than hanging or reading from an unintended stream.
 
-Secret key material uses a move-only secure buffer with guaranteed library-backed zeroization on destruction. `std::string` must not hold passwords or keys. Locking pages and disabling core dumps are best-effort hardening measures, not portable guarantees. Logs, errors, JSON output, crash reports, and tests must not disclose secret material.
+Secret key material uses a move-only secure buffer with guaranteed library-backed zeroization on destruction. Password input uses bounded transient buffers, avoids secondary plaintext copies where practical, and explicitly zeroizes standard-library input storage on every return; long-lived passwords and keys remain in secure buffers. Locking pages and disabling core dumps are best-effort hardening measures, not portable guarantees. Logs, errors, crash reports, and tests must not disclose secret material. Recovery-key JSON or text output is the sole intentional disclosure and occurs only after `--show-key`.
 
 ## 9. Object and snapshot formats
 

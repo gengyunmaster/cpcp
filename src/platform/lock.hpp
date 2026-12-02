@@ -6,6 +6,10 @@
 #include <filesystem>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace cpcp::platform {
 
 enum class LockMode {
@@ -35,7 +39,7 @@ private:
 
     std::intptr_t handle_ = -1;
 #ifdef _WIN32
-    std::uint64_t overlapped_ = 0;
+    OVERLAPPED overlapped_{};
 #endif
 };
 

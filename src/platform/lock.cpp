@@ -3,6 +3,7 @@
 #include "platform/binary_file.hpp"
 
 #include <cerrno>
+#include <string>
 #include <utility>
 
 #ifdef _WIN32
@@ -66,10 +67,17 @@ domain::Result<FileLock> FileLock::acquire(
             0,
             MAXDWORD,
             MAXDWORD,
-            reinterpret_cast<LPOVERLAPPED>(&result.overlapped_)
+            &result.overlapped_
         )) {
+        const auto error = GetLastError();
         CloseHandle(handle);
-        return std::unexpected(Error{ErrorCode::lock_busy, "repository is locked"});
+        if (error == ERROR_LOCK_VIOLATION) {
+            return std::unexpected(Error{ErrorCode::lock_busy, "repository is locked"});
+        }
+        return std::unexpected(Error{
+            ErrorCode::permanent_io,
+            "LockFileEx failed with error " + std::to_string(error),
+        });
     }
     return result;
 #else
@@ -93,7 +101,7 @@ domain::Result<FileLock> FileLock::acquire(
 FileLock::FileLock(FileLock&& other) noexcept
     : handle_(std::exchange(other.handle_, -1)) {
 #ifdef _WIN32
-    overlapped_ = std::exchange(other.overlapped_, 0);
+    overlapped_ = std::exchange(other.overlapped_, OVERLAPPED{});
 #endif
 }
 
@@ -104,7 +112,7 @@ FileLock& FileLock::operator=(FileLock&& other) noexcept {
         }
         handle_ = std::exchange(other.handle_, -1);
 #ifdef _WIN32
-        overlapped_ = std::exchange(other.overlapped_, 0);
+        overlapped_ = std::exchange(other.overlapped_, OVERLAPPED{});
 #endif
     }
     return *this;
@@ -122,18 +130,21 @@ domain::Result<void> FileLock::release() {
     }
     const auto handle = std::exchange(handle_, -1);
 #ifdef _WIN32
-    if (!UnlockFileEx(
-            reinterpret_cast<HANDLE>(handle),
-            0,
-            MAXDWORD,
-            MAXDWORD,
-            reinterpret_cast<LPOVERLAPPED>(&overlapped_)
-        )
-        || !CloseHandle(reinterpret_cast<HANDLE>(handle))) {
+    const auto unlocked = UnlockFileEx(
+        reinterpret_cast<HANDLE>(handle),
+        0,
+        MAXDWORD,
+        MAXDWORD,
+        &overlapped_
+    );
+    const auto closed = CloseHandle(reinterpret_cast<HANDLE>(handle));
+    if (!unlocked || !closed) {
         return std::unexpected(Error{ErrorCode::permanent_io, "cannot release repository lock"});
     }
 #else
-    if (flock(static_cast<int>(handle), LOCK_UN) != 0 || close(static_cast<int>(handle)) != 0) {
+    const auto unlocked = flock(static_cast<int>(handle), LOCK_UN) == 0;
+    const auto closed = close(static_cast<int>(handle)) == 0;
+    if (!unlocked || !closed) {
         return std::unexpected(Error{ErrorCode::permanent_io, "cannot release repository lock"});
     }
 #endif

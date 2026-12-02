@@ -222,7 +222,7 @@ The selection policy is authenticated in every snapshot. It distinguishes **poli
 Initial defaults are:
 
 - regular files and directories are selected;
-- symbolic links, FIFOs, sockets, device nodes, Windows junctions and unsupported reparse points are skipped with warnings before any attempt to open them;
+- symbolic links are captured without following their targets; FIFOs, sockets, device nodes, Windows junctions and unsupported reparse points are skipped before any attempt to open them;
 - cloud placeholders or offline-only files that would trigger recall are skipped unless an explicit future recall option is enabled;
 - filenames that cannot be represented without loss are policy-skipped with escaped diagnostics;
 - traversal stays on each root's filesystem by default; `--cross-file-systems` opts into mounted or virtual filesystems;
@@ -285,7 +285,7 @@ Locking has separate lifecycle and backup-writer scopes. Normal backup holds a s
 
 Validation-cache refresh uses a separate exclusive cache-writer lock and atomic replacement. It never upgrades the shared lifecycle lock; lost or stale disposable cache updates cause extra verification, not repository corruption.
 
-Lock files may contain diagnostics, but correctness depends on operating-system locks rather than stale PID values. Filesystems without reliable required lock semantics are rejected for mutating repository operations. Lock acquisition has a bounded configurable wait and reports lock-busy instead of hanging indefinitely.
+Lock files may contain diagnostics, but correctness depends on operating-system locks rather than stale PID values. Filesystems without reliable required lock semantics are rejected for mutating repository operations. The current implementation uses nonblocking acquisition and reports lock-busy immediately; a configurable retry or wait policy would be a separate CLI feature.
 
 For read-only media, read-only commands first attempt the shared lock without creating or modifying repository files. If that is unsupported, `--repo-read-only` permits lockless reading with an explicit warning that the caller must exclude concurrent writers and GC. This mode never repairs configuration, refreshes caches, rotates epochs, or modifies the repository; restore writes only to the destination. The reference recoverer is always repository-read-only and applies the same concurrent-writer warning.
 
@@ -415,7 +415,7 @@ For bounded single-message objects, the payload uses AAD that binds at least:
 
 The object's authenticated epoch is a historical property of that object. Readers construct expected AAD from the object's declared context and authenticate it; they do not require it to equal the current configuration epoch. A valid old-epoch snapshot remains readable and restorable after verification, but its verification evidence is not accepted for a new snapshot under the current epoch.
 
-Secretstream supplies chained frame authentication and a `FINAL` tag. The final application record carries the frame count, logical plaintext length, final status, and summary statistics. Missing `FINAL`, extra frames after `FINAL`, count mismatches, or semantic-summary mismatches are integrity failures. The bounded snapshot summary sidecar additionally authenticates the complete main ciphertext's SHA-256 digest and stored length, binding the two objects without another custom manifest commitment.
+Secretstream supplies chained frame authentication and a `FINAL` tag. The final application record carries final status and summary statistics; authenticated outer frame indices and lengths provide sequence and length validation without duplicate counters. Missing `FINAL`, extra frames after `FINAL`, count mismatches, or semantic-summary mismatches are integrity failures. The bounded snapshot summary sidecar additionally authenticates the complete main ciphertext's SHA-256 digest and stored length, binding the two objects without another custom manifest commitment.
 
 This design prevents valid objects from being transplanted into a different repository or context without detection. It does not prevent deletion or rollback of an entire valid state.
 
@@ -469,7 +469,7 @@ A logical snapshot consists of two immutable objects with the same snapshot UUID
 - a framed `<generation>-<uuid>.snap` stream with bounded frames and the complete manifest;
 - a bounded single-message `<generation>-<uuid>.summary` object containing authenticated selection metadata and a digest of the main stream.
 
-The summary includes repository UUID, the snapshot's own storage epoch, snapshot UUID and generation, originating session UUID, lineage UUID, parent UUID and parent summary ciphertext digest when a parent exists, creation time, complete or partial status, selection-policy summary, root descriptors, entry and chunk counts, verification counts, the main object's stored length, and its SHA-256 ciphertext digest. It also contains a deterministic commitment to the sorted distinct chunk reference set, used to validate a derived prior-evidence index. Constructing that commitment and the backup evidence index may require external sorting in the session spool, not unbounded memory. Exact encodings are part of the format specification.
+The summary includes repository UUID, the snapshot's own storage epoch, snapshot UUID and generation, originating session UUID, lineage UUID, parent UUID and the parent main ciphertext digest when a parent exists, creation time, complete or partial status, selection-policy summary, root descriptors, entry and chunk counts, current-validation and prior-evidence object counts, the main object's stored length, and its SHA-256 ciphertext digest. The existing `parent_summary_digest` field name is retained for format compatibility even though it carries the parent's main ciphertext digest. It also contains a deterministic commitment to the sorted distinct chunk reference set, used to validate a derived prior-evidence index. Constructing that commitment and the backup evidence index may require external sorting in the session spool, not unbounded memory. Exact encodings are part of the format specification.
 
 The main snapshot is a `crypto_secretstream_xchacha20poly1305` stream. Each frame has format-defined maximum plaintext and ciphertext sizes and carries bounded logical records. Its record order is:
 
@@ -478,7 +478,7 @@ The main snapshot is a `crypto_secretstream_xchacha20poly1305` stream. Each fram
 3. root records;
 4. directory and regular-file records, including continuation batches;
 5. policy-skipped entry batches and failure batches;
-6. a final summary record carrying `TAG_FINAL`, complete or partial status, verification counts, statistics, frame count, and logical plaintext length.
+6. a final summary record carrying `TAG_FINAL`, complete or partial status, verification counts, and statistics.
 
 Fields known only after processing, such as status and verification counts, occur in the final record rather than the stream header. The sidecar repeats the values needed for selection and is written only after the complete main stream has been verified. Publishing the sidecar is the snapshot's commit point; a main stream without its sidecar is unpublished temporary state.
 
@@ -490,7 +490,7 @@ A frame reaches the record parser only after its own secretstream authentication
 
 Authenticated summaries make `snapshot list` and `latest` O(snapshot count) in small sidecar reads, with main-object existence and length checks. Listing output states that only summary-level checks were performed. Full manifest validation is still required before `backup check`, selective restore, or entry browsing. A corrupt newest main stream or summary produces an integrity error on operations that require it; no older snapshot is selected silently.
 
-Each root record contains a snapshot-local root index, stable root UUID, unique display label, original absolute source path, and platform information. The format defines a maximum root count and summary size so that the sidecar remains bounded; an operation exceeding those limits is rejected before snapshot publication.
+Each root record contains a snapshot-local root index, stable root UUID, unique display label, and original absolute source path. Display labels use deterministic component escaping when required and remain unique after suffix allocation; original paths are preserved separately. At most 1024 roots are accepted and the summary is size-bounded, so an excessive operation is rejected before snapshot publication.
 
 A regular file is represented by a sequence rather than one unbounded entry:
 
@@ -502,7 +502,7 @@ Each chunk descriptor contains `chunk_id`, plaintext chunk length, and stored ob
 
 Empty files have a file header and end record with zero chunks and a well-defined file content ID. Directory entries and roots are explicit. Policy-skipped and failed entries are also authenticated records, with the distinction defined by the source-selection policy.
 
-Parent summary hashes provide lineage and bind each parent to its authenticated main-stream digest. A child inherits its parent's lineage UUID; a parentless snapshot, including the first snapshot or one created with `--no-parent`, creates a fresh lineage UUID and has no parent hash. Parent links are not an external freshness anchor. Retention and pruning rules must define how missing historical parents are interpreted rather than treating every pruned ancestor as corruption.
+Parent links provide lineage and bind each parent to its authenticated main-stream digest; the legacy field name `parent_summary_digest` does not change that semantics. A child inherits its parent's lineage UUID; a parentless snapshot, including the first snapshot or one created with `--no-parent`, creates a fresh lineage UUID and has no parent hash. Parent links are not an external freshness anchor. Retention and pruning rules must define how missing historical parents are interpreted rather than treating every pruned ancestor as corruption.
 
 Main and summary objects must authenticate the same repository UUID, snapshot UUID, generation, and lineage UUID, and those values must match their filenames. A mismatch, duplicate active generation, or ambiguous lineage is an integrity error rather than a reason to guess which object is authoritative.
 
@@ -801,7 +801,7 @@ cpcp does not promise universal metadata preservation. Filesystem metadata diffe
 | Windows read-only attribute | Record and restore on Windows; report cross-platform mapping limitations |
 | UID, GID, and ownership names | Optional recorded fields; restoration may require elevated privileges and is not part of the baseline promise |
 | Access time | Not part of the default assurance level because reading during backup may itself change it |
-| Birth time | Record when readily available; restoration is platform-dependent and often impossible |
+| Birth time | Not captured in the current record schema; a future optional field requires versioned interoperability tests |
 | Change time | Diagnostic metadata only; not generally restorable |
 | ACLs and extended attributes | Later platform-specific work with explicit warnings |
 | Hard-link identity | Later work; identical content may still be deduplicated without restoring hard-link topology |
@@ -1145,7 +1145,7 @@ Tests provide evidence for behavior under the fault model; they do not prove tha
 - Bit flips, truncation, trailing bytes, oversized frame lengths, and invalid nonces, stream headers, or wrapped master keys.
 - Chunk swapping, snapshot-frame reordering or duplication, and cross-repository transplantation.
 - Confirmation that bounded single-message objects release no plaintext before their authentication tag succeeds.
-- Confirmation that a snapshot frame reaches the record parser only after its own authentication succeeds and that parsed records remain provisional until `FINAL`, the frame count, logical length, final semantics, and summary ciphertext digest all succeed.
+- Confirmation that a snapshot frame reaches the record parser only after its own authentication succeeds and that parsed records remain provisional until `FINAL`, frame sequencing, exact physical lengths, final semantics, and summary ciphertext digest all succeed.
 - Missing `FINAL`, extra frames after `FINAL`, final-semantic mismatches, and summary ciphertext-digest mismatches must produce integrity errors without snapshot selection, restoration, or other external side effects.
 - Synthetic snapshots with very large entry counts must demonstrate bounded memory rather than whole-snapshot ciphertext or JSON DOM allocation.
 - Second-level file ID vectors cover reordered chunks, changed chunk boundaries, empty files, and resume from descriptor spools without serialized HMAC state or source-prefix rereads.

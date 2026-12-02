@@ -13,7 +13,7 @@ This document distinguishes implementation intent from observed results. Passing
 | File flush | Request persistence of file data and required metadata before publication | Linux `fsync`; macOS `F_FULLFSYNC`; Windows `FlushFileBuffers` |
 | Read-back | Read the complete object and compare or authenticate before publication | Native sequential reads with exact-length and trailing-data checks |
 | Publish immutable object | Atomic within one filesystem and never replace an existing destination | Linux `renameat2(RENAME_NOREPLACE)`; macOS `renamex_np(RENAME_EXCL)`; Windows `MoveFileExW(WRITE_THROUGH)` without replacement |
-| Directory synchronization | Request persistence of affected directory entries after publication | POSIX directory `fsync`; macOS `F_FULLFSYNC`; Windows currently reports unsupported |
+| Directory synchronization | Request persistence of affected directory entries after publication | POSIX directory `fsync`; macOS `F_FULLFSYNC`; Windows `CreateFileW(GENERIC_WRITE, FILE_FLAG_BACKUP_SEMANTICS)` followed by `FlushFileBuffers` |
 | Configuration replacement | Complete old or new configuration, never a torn active file | Protocol and replica conformance tests remain M1 work |
 | Locking | Reliable lifecycle and writer exclusion for mutation | Not implemented in M0; required before repository mutation |
 
@@ -92,7 +92,7 @@ Routine CI keeps the large I/O stress test disabled, while the complete Debug, R
 | Linux XFS/Btrfs | Not run | Not run | Not run | Not run | Unverified |
 | Linux FAT/exFAT | Not run | Not run | Not run | Not run | Unverified; initialization must reject unmet capabilities |
 | macOS APFS | Code path only | Code path only | Code path only | Not run | Unverified |
-| Windows NTFS | Code path only | Code path only | Unsupported | Not run | MinGW compilation passed; strict repository mutation remains unsupported |
+| Windows NTFS | Native probe enabled | Native probe enabled | Native probe enabled | Not run | Native CI exercises repository mutation; power-loss durability remains unverified |
 | Network filesystems | Not run | Not run | Not run | Not run | Unsupported until independently verified |
 
 ## 6. Windows safe restore traversal evaluation
@@ -123,4 +123,4 @@ Until one approach passes those tests, cpcp must not claim strong hostile-destin
 - A real sparse file larger than 4 GiB passed backup, deep verification, and restoration with 64 MiB chunks.
 - The synthetic manifest test authenticated more than 2 GiB of logical JSON while CPZ1 reduced its physical size substantially; the assertion measures logical and stored sizes separately.
 - Local TSan execution remains unreliable in this environment because test discovery terminates with `unexpected memory mapping`. This is not marked as a native TSan pass; GitHub's TSan job remains the authoritative runtime check.
-- Native Windows repository mutation still depends on the explicitly documented directory-durability limitation. Cross-platform CI results do not turn unmeasured power-loss behavior into a durability guarantee.
+- Native Windows repository mutation uses directory-handle `FlushFileBuffers` and is covered by native CI. Cross-platform CI results do not turn unmeasured power-loss behavior into a durability guarantee.

@@ -41,8 +41,8 @@ private:
 public:
     ChunkSetBuilder(const ChunkSetBuilder&) = delete;
     ChunkSetBuilder& operator=(const ChunkSetBuilder&) = delete;
-    ChunkSetBuilder(ChunkSetBuilder&&) = default;
-    ChunkSetBuilder& operator=(ChunkSetBuilder&&) = default;
+    ChunkSetBuilder(ChunkSetBuilder&& other) noexcept;
+    ChunkSetBuilder& operator=(ChunkSetBuilder&& other) noexcept;
     ~ChunkSetBuilder();
 
     domain::Result<void> flush_run();

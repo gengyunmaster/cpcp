@@ -11,6 +11,7 @@
 #include <optional>
 #include <queue>
 #include <system_error>
+#include <utility>
 
 namespace cpcp::repository {
 
@@ -20,6 +21,7 @@ using domain::ErrorCode;
 
 namespace {
 
+constexpr std::size_t raw_record_size = 40;
 constexpr std::size_t run_entry_limit = 1024;
 constexpr std::size_t open_run_limit = 32;
 
@@ -42,7 +44,7 @@ struct RunReader {
     RawChunk current{};
 
     domain::Result<bool> next() {
-        Bytes bytes(sizeof(RawChunk));
+        Bytes bytes(raw_record_size);
         const auto count = file.read_some(bytes);
         if (!count) {
             return std::unexpected(count.error());
@@ -212,9 +214,36 @@ ChunkSetBuilder::ChunkSetBuilder(
     buffer_.reserve(run_entry_limit);
 }
 
+ChunkSetBuilder::ChunkSetBuilder(ChunkSetBuilder&& other) noexcept
+    : temporary_directory_(std::move(other.temporary_directory_)),
+      id_key_(std::move(other.id_key_)),
+      buffer_(std::move(other.buffer_)),
+      runs_(std::move(other.runs_)),
+      next_run_(other.next_run_),
+      finished_(other.finished_) {
+    other.temporary_directory_.clear();
+}
+
+ChunkSetBuilder& ChunkSetBuilder::operator=(ChunkSetBuilder&& other) noexcept {
+    if (this != &other) {
+        std::error_code ignored;
+        std::filesystem::remove_all(temporary_directory_, ignored);
+        temporary_directory_ = std::move(other.temporary_directory_);
+        id_key_ = std::move(other.id_key_);
+        buffer_ = std::move(other.buffer_);
+        runs_ = std::move(other.runs_);
+        next_run_ = other.next_run_;
+        finished_ = other.finished_;
+        other.temporary_directory_.clear();
+    }
+    return *this;
+}
+
 ChunkSetBuilder::~ChunkSetBuilder() {
     std::error_code ignored;
-    std::filesystem::remove_all(temporary_directory_, ignored);
+    if (!temporary_directory_.empty()) {
+        std::filesystem::remove_all(temporary_directory_, ignored);
+    }
 }
 
 domain::Result<void> ChunkSetBuilder::add(const crypto::ChunkDescriptor& chunk) {

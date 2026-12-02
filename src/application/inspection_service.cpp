@@ -576,6 +576,29 @@ domain::Result<void> apply_metadata(
         if (strict) {
             return std::unexpected(Error{ErrorCode::source_changed, timestamp.error().message});
         }
+        return {};
+    }
+    const auto actual = std::filesystem::last_write_time(path, error);
+    if (error) {
+        ++warnings;
+        if (strict) {
+            return std::unexpected(Error{ErrorCode::source_changed, error.message()});
+        }
+        return {};
+    }
+    const auto total = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::filesystem::file_time_type::clock::to_sys(actual).time_since_epoch()
+    );
+    const auto actual_seconds = std::chrono::floor<std::chrono::seconds>(total);
+    const auto actual_nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        total - actual_seconds
+    ).count();
+    if (actual_seconds.count() != seconds
+        || actual_nanoseconds != static_cast<std::int64_t>(nanoseconds)) {
+        ++warnings;
+        if (strict) {
+            return std::unexpected(Error{ErrorCode::source_changed, "target filesystem changed the modification timestamp precision"});
+        }
     }
     return {};
 }

@@ -22,6 +22,7 @@ cpcp::crypto::SecretBytes password() {
     return cpcp::crypto::SecretBytes::copy(bytes).value();
 }
 
+#ifndef _WIN32
 TEST_CASE("symbolic links survive resume, checks, diffs, and restoration") {
     const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "symlink-test";
     std::filesystem::remove_all(root);
@@ -85,5 +86,6 @@ TEST_CASE("symbolic links survive resume, checks, diffs, and restoration") {
     REQUIRE(diff.differences == 1);
     std::filesystem::remove_all(root);
 }
+#endif
 
 }

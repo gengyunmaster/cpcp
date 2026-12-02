@@ -132,6 +132,35 @@ TEST_CASE("chunk tampering is detected without prior evidence") {
     REQUIRE(result.error().code == cpcp::domain::ErrorCode::integrity);
 }
 
+TEST_CASE("cached chunks reject inconsistent descriptor metadata") {
+    auto repo = fixture("chunk-cache-descriptor");
+    auto store = ChunkStore::create(repo.path, repo.config, repo.master).value();
+    const auto chunk = store.put(payload()).value();
+    store.allow_base_evidence(chunk.id);
+
+    const auto wrong_length = cpcp::crypto::ChunkDescriptor{
+        chunk.id,
+        chunk.plaintext_length,
+        chunk.stored_length + 1,
+        chunk.format_version,
+        chunk.content_encoding,
+    };
+    const auto reused = store.reuse(wrong_length);
+    REQUIRE_FALSE(reused);
+    REQUIRE(reused.error().code == cpcp::domain::ErrorCode::integrity);
+
+    const auto validated = store.validate(ChunkMetadata{
+        chunk.id,
+        chunk.plaintext_length,
+        chunk.stored_length,
+        false,
+        chunk.format_version,
+        static_cast<std::uint16_t>(chunk.content_encoding ^ 1U),
+    });
+    REQUIRE_FALSE(validated);
+    REQUIRE(validated.error().code == cpcp::domain::ErrorCode::integrity);
+}
+
 TEST_CASE("base evidence is explicit and full revalidation overrides it") {
     auto repo = fixture("chunk-evidence");
     auto store = ChunkStore::create(repo.path, repo.config, repo.master).value();

@@ -149,7 +149,17 @@ domain::Result<void> ChunkStore::check_metadata(const ChunkMetadata& chunk) {
         return std::unexpected(Error{ErrorCode::integrity, "invalid chunk plaintext length"});
     }
     const auto key = crypto::to_hex(chunk.id);
-    if (checks_.contains(key)) {
+    if (const auto cached = checks_.find(key); cached != checks_.end()) {
+        const auto& check = cached->second;
+        if (check.plaintext_length != chunk.plaintext_length
+            || check.stored_length != chunk.stored_length
+            || check.format_version != chunk.format_version
+            || check.content_encoding != chunk.content_encoding) {
+            return std::unexpected(Error{
+                ErrorCode::integrity,
+                "chunk descriptor disagrees with the invocation cache",
+            });
+        }
         return {};
     }
 
@@ -164,7 +174,13 @@ domain::Result<void> ChunkStore::check_metadata(const ChunkMetadata& chunk) {
     if (error || size != chunk.stored_length) {
         return std::unexpected(Error{ErrorCode::integrity, "chunk stored length mismatch"});
     }
-    checks_.emplace(key, CachedCheck{chunk.stored_length, chunk.format_version, chunk.content_encoding, false});
+    checks_.emplace(key, CachedCheck{
+        chunk.plaintext_length,
+        chunk.stored_length,
+        chunk.format_version,
+        chunk.content_encoding,
+        false,
+    });
     return {};
 }
 
@@ -262,14 +278,14 @@ domain::Result<void> ChunkStore::inspect(const ChunkMetadata& chunk) {
 }
 
 domain::Result<void> ChunkStore::validate(const ChunkMetadata& chunk) {
+    auto metadata = check_metadata(chunk);
+    if (!metadata) {
+        return metadata;
+    }
     const auto key = crypto::to_hex(chunk.id);
     const auto existing = checks_.find(key);
     if (existing != checks_.end() && existing->second.current_validated) {
         return {};
-    }
-    auto metadata = check_metadata(chunk);
-    if (!metadata) {
-        return metadata;
     }
     auto plaintext = read_and_validate(chunk_path(chunk.id), chunk);
     if (!plaintext) {
@@ -507,7 +523,14 @@ domain::Result<ChunkMetadata> ChunkStore::put_encoded(
         }
         current = current.parent_path();
     }
-    checks_[key] = CachedCheck{chunk.stored_length, chunk.format_version, chunk.content_encoding, true, true};
+    checks_[key] = CachedCheck{
+        chunk.plaintext_length,
+        chunk.stored_length,
+        chunk.format_version,
+        chunk.content_encoding,
+        true,
+        true,
+    };
     return chunk;
 }
 

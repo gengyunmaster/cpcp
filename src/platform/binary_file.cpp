@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cwchar>
 #include <limits>
 #include <string>
 #include <system_error>
@@ -527,6 +528,41 @@ domain::Result<void> create_directories_no_follow(const std::filesystem::path& p
 #endif
     }
     return {};
+}
+
+domain::Result<std::uint64_t> volume_identity(const std::filesystem::path& path) {
+#ifdef _WIN32
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(path, error);
+    if (error) {
+        return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
+    }
+    std::wstring volume(32768, L'\0');
+    if (!GetVolumePathNameW(absolute.c_str(), volume.data(), static_cast<DWORD>(volume.size()))) {
+        return std::unexpected(Error{ErrorCode::permanent_io, windows_failure("GetVolumePathNameW", path)});
+    }
+    volume.resize(std::wcslen(volume.c_str()));
+    DWORD serial = 0;
+    if (!GetVolumeInformationW(
+            volume.c_str(),
+            nullptr,
+            0,
+            &serial,
+            nullptr,
+            nullptr,
+            nullptr,
+            0
+        )) {
+        return std::unexpected(Error{ErrorCode::permanent_io, windows_failure("GetVolumeInformationW", path)});
+    }
+    return static_cast<std::uint64_t>(serial);
+#else
+    struct stat status {};
+    if (stat(path.c_str(), &status) != 0) {
+        return std::unexpected(Error{ErrorCode::permanent_io, native_error(errno)});
+    }
+    return static_cast<std::uint64_t>(status.st_dev);
+#endif
 }
 
 domain::Result<bool> requires_content_recall(const std::filesystem::path& path) {

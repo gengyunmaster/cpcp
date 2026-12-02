@@ -161,15 +161,7 @@ std::string display_path(const std::string& path) {
 }
 
 std::uint64_t path_device(const std::filesystem::path& path) {
-#ifdef _WIN32
-    return std::hash<std::wstring>{}(path.root_path().generic_wstring());
-#else
-    struct stat status {};
-    if (stat(path.c_str(), &status) != 0) {
-        throw std::system_error(errno, std::generic_category());
-    }
-    return static_cast<std::uint64_t>(status.st_dev);
-#endif
+    return platform::volume_identity(path).value();
 }
 
 SnapshotPathMetadata directory_metadata(const std::filesystem::path& path) {

@@ -34,7 +34,7 @@ domain::Result<FileLock> FileLock::acquire(
     }
     if (!exists) {
         if (!create_if_missing) {
-            return std::unexpected(Error{ErrorCode::permanent_io, "repository lock file is missing"});
+            return std::unexpected(Error{ErrorCode::permanent_io, "repository lock file is missing: " + path.string()});
         }
         auto created = BinaryFile::create_new(path);
         if (created) {

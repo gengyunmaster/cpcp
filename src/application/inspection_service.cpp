@@ -2,6 +2,7 @@
 
 #include "crypto/file_identity.hpp"
 #include "repository/chunk_store.hpp"
+#include "repository/snapshot_index.hpp"
 #include "platform/binary_file.hpp"
 #include "platform/lock.hpp"
 #include "platform/cancellation.hpp"
@@ -439,6 +440,147 @@ std::filesystem::path output_path(
     return output;
 }
 
+bool selected_restore_root(
+    const repository::SnapshotSummary& summary,
+    const RestoreOptions& options,
+    std::uint32_t root
+) {
+    if (options.root && *options.root != root) {
+        return false;
+    }
+    if (options.root_label) {
+        const auto selected = std::ranges::find_if(summary.roots, [&](const repository::RootInfo& candidate) {
+            return candidate.index == root;
+        });
+        return selected != summary.roots.end() && selected->label == *options.root_label;
+    }
+    return true;
+}
+
+bool selected_restore_directory(const RestoreOptions& options, const DirectoryInfo& directory) {
+    if (!options.path) {
+        return true;
+    }
+    const auto& target = *options.path;
+    if (directory.path.empty() || directory.path == ".") {
+        return true;
+    }
+    return target.starts_with(directory.path)
+        && (target.size() == directory.path.size()
+            || target[directory.path.size()] == '/');
+}
+
+domain::Result<bool> plan_restore_destinations(
+    const std::filesystem::path& repository,
+    const repository::RepositoryConfig& config,
+    const crypto::SecureKey& master,
+    const repository::SnapshotSummary& summary,
+    const RestoreOptions& options,
+    const crypto::SecureKey& id_key
+) {
+    std::error_code error;
+    const auto temporary_root = std::filesystem::temp_directory_path(error);
+    if (error) {
+        return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
+    }
+    const auto temporary = temporary_root / ("cpcp-restore-" + domain::hex_encode(crypto::random_uuid()));
+    auto destinations = repository::SnapshotPathIndex::create(temporary, id_key);
+    if (!destinations) {
+        return std::unexpected(destinations.error());
+    }
+    bool requested_path_found = !options.path;
+    const auto add = [&](std::uint32_t root, const std::string& relative) -> domain::Result<void> {
+        const auto output = output_path(
+            options.destination,
+            summary,
+            root,
+            relative,
+            options.strip_root,
+            options.sanitize_names
+        );
+        const auto native = output.lexically_relative(options.destination).generic_string();
+        const auto key = collision_key(native, options.sanitize_names);
+        return destinations->add(domain::Uuid{}, key, {});
+    };
+    for (const auto& root : summary.roots) {
+        if (selected_restore_root(summary, options, root.index)) {
+            const auto added = add(root.index, "");
+            if (!added) {
+                return std::unexpected(added.error());
+            }
+        }
+    }
+
+    auto reader = repository::SnapshotReader::open(repository, config, master, summary);
+    if (!reader) {
+        return std::unexpected(reader.error());
+    }
+    while (true) {
+        auto record = reader->next();
+        if (!record) {
+            return std::unexpected(record.error());
+        }
+        if (!record->has_value()) {
+            break;
+        }
+        if ((*record)->type == crypto::RecordType::directory) {
+            const auto directory = repository::parse_directory(**record);
+            if (!directory) {
+                return std::unexpected(directory.error());
+            }
+            if (!selected_restore_root(summary, options, directory->root)
+                || !selected_restore_directory(options, *directory)) {
+                continue;
+            }
+            if (options.path && directory->path == *options.path) {
+                requested_path_found = true;
+            }
+            if (!directory->path.empty() && directory->path != ".") {
+                const auto added = add(directory->root, directory->path);
+                if (!added) {
+                    return std::unexpected(added.error());
+                }
+            }
+        } else if ((*record)->type == crypto::RecordType::file_header) {
+            const auto file = repository::parse_file_header(**record);
+            if (!file) {
+                return std::unexpected(file.error());
+            }
+            if (!selected_restore_root(summary, options, file->root)
+                || (options.path && *options.path != file->path)) {
+                continue;
+            }
+            requested_path_found = true;
+            const auto added = add(file->root, file->path);
+            if (!added) {
+                return std::unexpected(added.error());
+            }
+        } else if ((*record)->type == crypto::RecordType::symlink) {
+            const auto link = repository::parse_symlink(**record);
+            if (!link) {
+                return std::unexpected(link.error());
+            }
+            if (!selected_restore_root(summary, options, link->root)
+                || (options.path && *options.path != link->path)) {
+                continue;
+            }
+            requested_path_found = true;
+            const auto added = add(link->root, link->path);
+            if (!added) {
+                return std::unexpected(added.error());
+            }
+        }
+    }
+    const auto finished = destinations->finish();
+    if (!finished) {
+        return std::unexpected(Error{
+            finished.error().code == ErrorCode::integrity ? ErrorCode::conflict : finished.error().code,
+            "restore destination planning failed: " + finished.error().message,
+        });
+    }
+    return requested_path_found;
+}
+
 domain::Result<void> apply_metadata(
     const std::filesystem::path& path,
     std::int64_t seconds,
@@ -678,13 +820,31 @@ domain::Result<RestoreReport> restore_snapshot(
     if (!verified) {
         return std::unexpected(verified.error());
     }
+    auto id_key = crypto::derive_key(unlocked->master_key, crypto::KeyPurpose::content_id);
+    if (!id_key) {
+        return std::unexpected(id_key.error());
+    }
+    const auto planned = plan_restore_destinations(
+        repository,
+        unlocked->config,
+        unlocked->master_key,
+        *summary,
+        options,
+        *id_key
+    );
+    if (!planned) {
+        return std::unexpected(planned.error());
+    }
+    if (!*planned) {
+        return std::unexpected(Error{ErrorCode::permanent_io, "requested restore path was not found"});
+    }
 
     std::error_code filesystem_error;
     if (!options.dry_run) {
-        std::filesystem::create_directories(options.destination, filesystem_error);
-    }
-    if (filesystem_error) {
-        return std::unexpected(Error{ErrorCode::permanent_io, filesystem_error.message()});
+        const auto created = platform::create_directories_no_follow(options.destination);
+        if (!created) {
+            return std::unexpected(created.error());
+        }
     }
     auto reader = repository::SnapshotReader::open(repository, unlocked->config, unlocked->master_key, *summary);
     if (!reader) {
@@ -700,15 +860,16 @@ domain::Result<RestoreReport> restore_snapshot(
     std::filesystem::path temporary;
     std::vector<std::pair<DirectoryInfo, std::filesystem::path>> directories;
     std::uint64_t expected_batch = 0;
-    std::set<std::string> destination_names;
     std::optional<platform::BinaryFile> name_map;
     std::filesystem::path name_map_path = options.name_map.empty()
         ? options.destination / "cpcp-name-map.ndjson"
         : options.name_map;
     if (options.sanitize_names && !options.dry_run) {
-        std::filesystem::create_directories(name_map_path.parent_path(), filesystem_error);
-        if (filesystem_error) {
-            return std::unexpected(Error{ErrorCode::permanent_io, filesystem_error.message()});
+        if (!name_map_path.parent_path().empty()) {
+            const auto created_parent = platform::create_directories_no_follow(name_map_path.parent_path());
+            if (!created_parent) {
+                return std::unexpected(created_parent.error());
+            }
         }
         auto created = platform::BinaryFile::create_new(name_map_path);
         if (!created) {
@@ -717,7 +878,7 @@ domain::Result<RestoreReport> restore_snapshot(
         name_map.emplace(std::move(created).value());
     }
     const auto mapped_path = [&](std::uint32_t root, const std::string& relative) {
-        auto output = output_path(
+        return output_path(
             options.destination,
             *summary,
             root,
@@ -725,12 +886,6 @@ domain::Result<RestoreReport> restore_snapshot(
             options.strip_root,
             options.sanitize_names
         );
-        const auto native = output.lexically_relative(options.destination).generic_string();
-        const auto key = collision_key(native, options.sanitize_names);
-        if (!destination_names.insert(key).second) {
-            throw std::invalid_argument("restore destination path collision: " + native);
-        }
-        return output;
     };
     const auto record_mapping = [&](std::uint32_t root, const std::string& original, const std::filesystem::path& restored) -> domain::Result<void> {
         if (!name_map) {
@@ -750,35 +905,26 @@ domain::Result<RestoreReport> restore_snapshot(
         return name_map->write_all(std::as_bytes(std::span(text)));
     };
 
+    if (!options.dry_run) {
+        for (const auto& root : summary->roots) {
+            if (!selected_restore_root(*summary, options, root.index)) {
+                continue;
+            }
+            const auto created_root = platform::create_directories_no_follow(mapped_path(root.index, ""));
+            if (!created_root) {
+                return std::unexpected(created_root.error());
+            }
+        }
+    }
+
     const auto selected_root = [&](std::uint32_t root) {
-        if (options.root && *options.root != root) {
-            return false;
-        }
-        if (options.root_label) {
-            const auto selected = std::ranges::find_if(summary->roots, [&](const repository::RootInfo& candidate) {
-                return candidate.index == root;
-            });
-            return selected != summary->roots.end() && selected->label == *options.root_label;
-        }
-        return true;
+        return selected_restore_root(*summary, options, root);
     };
     const auto selected_file = [&](const FileInfo& file) {
         return selected_root(file.root) && (!options.path || *options.path == file.path);
     };
     const auto selected_directory = [&](const DirectoryInfo& directory) {
-        if (!selected_root(directory.root)) {
-            return false;
-        }
-        if (!options.path) {
-            return true;
-        }
-        const auto& target = *options.path;
-        if (directory.path.empty() || directory.path == ".") {
-            return true;
-        }
-        return target.starts_with(directory.path)
-            && (target.size() == directory.path.size()
-                || target[directory.path.size()] == '/');
+        return selected_root(directory.root) && selected_restore_directory(options, directory);
     };
     const auto pop_directories = [&](std::size_t depth) -> domain::Result<void> {
         while (directories.size() > depth) {
@@ -825,9 +971,9 @@ domain::Result<RestoreReport> restore_snapshot(
                     ++report.directories;
                     break;
                 }
-                std::filesystem::create_directories(path, filesystem_error);
-                if (filesystem_error) {
-                    return std::unexpected(Error{ErrorCode::permanent_io, filesystem_error.message()});
+                const auto created_directory = platform::create_directories_no_follow(path);
+                if (!created_directory) {
+                    return std::unexpected(created_directory.error());
                 }
                 directories.emplace_back(*directory, path);
                 const auto mapped = record_mapping(directory->root, directory->path, path);
@@ -854,14 +1000,18 @@ domain::Result<RestoreReport> restore_snapshot(
             }
             temporary = options.destination / "tmp"
                 / (domain::hex_encode(crypto::random_uuid()) + ".part");
-            std::filesystem::create_directories(temporary.parent_path(), filesystem_error);
-            if (filesystem_error) {
-                return std::unexpected(Error{ErrorCode::permanent_io, filesystem_error.message()});
+            const auto created_temporary_directory = platform::create_directories_no_follow(temporary.parent_path());
+            if (!created_temporary_directory) {
+                return std::unexpected(created_temporary_directory.error());
             }
-            output.emplace(platform::BinaryFile::create_new(temporary).value());
+            auto created_output = platform::BinaryFile::create_new(temporary);
+            if (!created_output) {
+                return std::unexpected(created_output.error());
+            }
+            output.emplace(std::move(created_output).value());
             identity.emplace();
             const auto initialized = identity->initialize(
-                *crypto::derive_key(unlocked->master_key, crypto::KeyPurpose::content_id),
+                *id_key,
                 current->size,
                 current->chunk_count,
                 unlocked->config.chunk_size
@@ -931,9 +1081,9 @@ domain::Result<RestoreReport> restore_snapshot(
                 }
                 output.reset();
                 const auto final = mapped_path(current->root, current->path);
-                std::filesystem::create_directories(final.parent_path(), filesystem_error);
-                if (filesystem_error) {
-                    return std::unexpected(Error{ErrorCode::permanent_io, filesystem_error.message()});
+                const auto created_parent = platform::create_directories_no_follow(final.parent_path());
+                if (!created_parent) {
+                    return std::unexpected(created_parent.error());
                 }
                 result = apply_metadata(
                     temporary,
@@ -984,15 +1134,15 @@ domain::Result<RestoreReport> restore_snapshot(
                 ++report.symlinks;
                 break;
             }
-            std::filesystem::create_directories(final.parent_path(), filesystem_error);
-            if (filesystem_error) {
-                return std::unexpected(Error{ErrorCode::permanent_io, filesystem_error.message()});
+            const auto created_parent = platform::create_directories_no_follow(final.parent_path());
+            if (!created_parent) {
+                return std::unexpected(created_parent.error());
             }
             const auto temporary = options.destination / "tmp"
                 / (domain::hex_encode(crypto::random_uuid()) + ".link");
-            std::filesystem::create_directories(temporary.parent_path(), filesystem_error);
-            if (filesystem_error) {
-                return std::unexpected(Error{ErrorCode::permanent_io, filesystem_error.message()});
+            const auto created_temporary_directory = platform::create_directories_no_follow(temporary.parent_path());
+            if (!created_temporary_directory) {
+                return std::unexpected(created_temporary_directory.error());
             }
             std::filesystem::create_symlink(link->target, temporary, filesystem_error);
             if (filesystem_error) {
@@ -1085,9 +1235,6 @@ domain::Result<RestoreReport> restore_snapshot(
     }
     if (current || identity || output) {
         return std::unexpected(Error{ErrorCode::integrity, "restore ended with an incomplete file"});
-    }
-    if (options.path && report.files == 0 && report.symlinks == 0) {
-        return std::unexpected(Error{ErrorCode::permanent_io, "requested restore path was not found"});
     }
     if (name_map) {
         const auto flushed = name_map->flush();

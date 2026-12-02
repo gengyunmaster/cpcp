@@ -2151,9 +2151,12 @@ domain::Result<BackupReport> backup_add(
         }
         RootInfo info;
         info.index = static_cast<std::uint32_t>(labels.size());
-        info.label = root.filename().empty() ? "root" : root.filename().string();
-        if (std::ranges::find(labels, info.label) != labels.end()) {
-            info.label += "-" + std::to_string(labels.size());
+        const auto base_label = root.filename().empty() ? "root" : root.filename().string();
+        info.label = base_label;
+        for (std::size_t suffix = labels.size();
+             std::ranges::find(labels, info.label) != labels.end();
+             ++suffix) {
+            info.label = base_label + "-" + std::to_string(suffix);
         }
         labels.push_back(info.label);
         info.path = root.string();

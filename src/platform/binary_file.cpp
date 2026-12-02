@@ -477,6 +477,52 @@ domain::Result<void> set_ownership(
 #endif
 }
 
+domain::Result<void> create_directories_no_follow(const std::filesystem::path& path) {
+    if (path.empty()) {
+        return std::unexpected(Error{ErrorCode::usage, "directory path is empty"});
+    }
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(path, error).lexically_normal();
+    if (error) {
+        return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
+    }
+    auto current = absolute.root_path();
+    for (const auto& component : absolute.relative_path()) {
+        if (component.empty() || component == ".") {
+            continue;
+        }
+        if (component == "..") {
+            return std::unexpected(Error{ErrorCode::conflict, "directory path escapes its normalized root"});
+        }
+        current /= component;
+        auto status = std::filesystem::symlink_status(current, error);
+        if (error == std::errc::no_such_file_or_directory) {
+            error.clear();
+            std::filesystem::create_directory(current, error);
+            if (error) {
+                return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
+            }
+            status = std::filesystem::symlink_status(current, error);
+        }
+        if (error) {
+            return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
+        }
+        if (!std::filesystem::is_directory(status) || std::filesystem::is_symlink(status)) {
+            return std::unexpected(Error{ErrorCode::conflict, "directory path contains a non-directory or symbolic link"});
+        }
+#ifdef _WIN32
+        const auto attributes = GetFileAttributesW(current.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            return std::unexpected(Error{ErrorCode::permanent_io, "GetFileAttributesW failed during directory creation"});
+        }
+        if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            return std::unexpected(Error{ErrorCode::conflict, "directory path contains a reparse point"});
+        }
+#endif
+    }
+    return {};
+}
+
 domain::Result<void> sync_directory(const std::filesystem::path& path) {
 #ifdef _WIN32
     const HANDLE directory = CreateFileW(

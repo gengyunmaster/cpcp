@@ -17,7 +17,8 @@ class FileLock {
 public:
     static domain::Result<FileLock> acquire(
         const std::filesystem::path& path,
-        LockMode mode
+        LockMode mode,
+        bool create_if_missing = true
     );
 
     FileLock(const FileLock&) = delete;

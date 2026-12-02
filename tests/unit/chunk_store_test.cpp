@@ -203,6 +203,8 @@ TEST_CASE("a missing object is recreated from source even with prior evidence") 
 TEST_CASE("repository locks exclude writers while allowing shared readers") {
     TestDirectory directory("repository-lock-test");
     const auto path = directory.path() / "lock";
+    REQUIRE_FALSE(cpcp::platform::FileLock::acquire(path, cpcp::platform::LockMode::shared, false));
+    REQUIRE_FALSE(std::filesystem::exists(path));
     auto first = cpcp::platform::FileLock::acquire(path, cpcp::platform::LockMode::shared).value();
     auto second = cpcp::platform::FileLock::acquire(path, cpcp::platform::LockMode::shared).value();
 

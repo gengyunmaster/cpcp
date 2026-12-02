@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(cpcp VERSION 0.1.0 LANGUAGES CXX)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(CTest)
 
 find_package(CLI11 CONFIG REQUIRED)
-find_package(Catch2 3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(unofficial-sodium CONFIG REQUIRED)
 find_package(zstd CONFIG REQUIRED)
@@ -143,8 +143,17 @@ cpcp_enable_warnings(cpcp_cli)
 add_executable(cpcp src/main.cpp)
 target_link_libraries(cpcp PRIVATE cpcp_cli)
 cpcp_enable_warnings(cpcp)
+if(MINGW)
+    target_link_options(cpcp PRIVATE
+        -Wl,--no-insert-timestamp
+        -static
+        -static-libgcc
+        -static-libstdc++
+    )
+endif()
 
 if(BUILD_TESTING)
+    find_package(Catch2 3 CONFIG REQUIRED)
     add_executable(cpcp_unit_tests
         tests/unit/aead_test.cpp
         tests/unit/cancellation_test.cpp
@@ -322,6 +331,7 @@ if(BUILD_TESTING)
             --write-test --iterations 2 --size 65536 --json
     )
 
+    option(CPCP_ENABLE_STRESS_TESTS "Enable large synthetic manifest stress tests" OFF)
     if(CPCP_ENABLE_STRESS_TESTS)
         add_executable(cpcp_stress_tests
             tests/stress/large_manifest_test.cpp
@@ -348,7 +358,6 @@ if(BUILD_TESTING)
     endif()
 
     option(CPCP_ENABLE_REFERENCE_TESTS "Enable independent Python recoverer tests" OFF)
-    option(CPCP_ENABLE_STRESS_TESTS "Enable large synthetic manifest stress tests" OFF)
     set(CPCP_PYTHONPATH "" CACHE STRING "Optional PyNaCl module path for reference tests")
     if(CPCP_ENABLE_REFERENCE_TESTS AND NOT WIN32)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)

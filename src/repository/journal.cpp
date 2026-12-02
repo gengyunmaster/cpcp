@@ -105,16 +105,7 @@ domain::Result<crypto::Digest> chain_value(
 }
 
 domain::Result<std::uint64_t> sequence_number(const json& document) {
-    if (!document.at("sequence").is_string()) {
-        return std::unexpected(Error{ErrorCode::integrity, "journal sequence is not a string"});
-    }
-    const auto text = document.at("sequence").get<std::string>();
-    std::uint64_t value = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
-        return std::unexpected(Error{ErrorCode::integrity, "invalid journal sequence"});
-    }
-    return value;
+    return domain::json_unsigned_string(document.at("sequence"));
 }
 
 Bytes file_header(

@@ -155,32 +155,24 @@ std::string uint_string(std::uint64_t value) {
 }
 
 domain::Result<std::uint64_t> parse_uint_string(const json& value) {
-    if (!value.is_string()) {
-        return std::unexpected(Error{ErrorCode::integrity, "expected an unsigned integer string"});
-    }
-    const auto text = value.get<std::string>();
-    std::uint64_t result = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
-        return std::unexpected(Error{ErrorCode::integrity, "invalid unsigned integer string"});
-    }
-    return result;
+    return domain::json_unsigned_string(value);
 }
 
 std::string require_string(const json& object, std::string_view key) {
-    const auto& value = object.at(std::string(key));
-    if (!value.is_string()) {
-        throw std::invalid_argument("expected a JSON string");
+    auto value = domain::json_string(object.at(std::string(key)));
+    if (!value) {
+        throw std::invalid_argument(value.error().message);
     }
-    return value.get<std::string>();
+    return std::move(*value);
 }
 
-std::uint64_t require_uint(const json& object, std::string_view key) {
-    const auto& value = object.at(std::string(key));
-    if (!value.is_number_unsigned() && !value.is_number_integer()) {
-        throw std::invalid_argument("expected a JSON integer");
+template<std::unsigned_integral T = std::uint64_t>
+T require_uint(const json& object, std::string_view key) {
+    auto value = domain::json_unsigned_as<T>(object.at(std::string(key)));
+    if (!value) {
+        throw std::invalid_argument(value.error().message);
     }
-    return value.get<std::uint64_t>();
+    return *value;
 }
 
 template<std::size_t N>
@@ -416,7 +408,10 @@ domain::Result<RepositoryConfig> parse_config(std::span<const std::byte> input) 
         }
 
         RepositoryConfig config;
-        config.format_version = static_cast<std::uint32_t>(require_uint(document, "format_version"));
+        config.format_version = require_uint<std::uint32_t>(document, "format_version");
+        if (config.format_version != core_format_version) {
+            return std::unexpected(Error{ErrorCode::unsupported, "unsupported repository format version"});
+        }
         const auto revision = parse_uint_string(document.at("revision"));
         if (!revision) {
             return std::unexpected(revision.error());
@@ -439,8 +434,12 @@ domain::Result<RepositoryConfig> parse_config(std::span<const std::byte> input) 
             return std::unexpected(Error{ErrorCode::integrity, "invalid creation timestamp"});
         }
         config.created_seconds = static_cast<std::int64_t>(*seconds);
-        config.created_nanoseconds = static_cast<std::uint32_t>(require_uint(created, "nanoseconds"));
-        config.chunk_size = static_cast<std::uint32_t>(require_uint(document, "chunk_size"));
+        config.created_nanoseconds = require_uint<std::uint32_t>(created, "nanoseconds");
+        config.chunk_size = require_uint<std::uint32_t>(document, "chunk_size");
+        if (config.created_nanoseconds > 999999999
+            || config.chunk_size < 1024 * 1024 || config.chunk_size > 64 * 1024 * 1024) {
+            return std::unexpected(Error{ErrorCode::integrity, "invalid timestamp or chunk-size range"});
+        }
         config.cipher_suite = require_string(document, "cipher_suite");
         config.hash_algorithm = require_string(document, "hash_algorithm");
         if (config.cipher_suite != "xchacha20poly1305-secretstream"
@@ -460,9 +459,21 @@ domain::Result<RepositoryConfig> parse_config(std::span<const std::byte> input) 
         config.kdf = {*memory, *iterations};
 
         if (document.contains("feature_versions")) {
-            for (const auto& [name, version] : document.at("feature_versions").items()) {
-                config.feature_versions.emplace(name, version.get<std::uint64_t>());
+            const auto& features = document.at("feature_versions");
+            if (!features.is_object()) {
+                return std::unexpected(Error{ErrorCode::integrity, "feature versions must be an object"});
             }
+            for (const auto& [name, version] : features.items()) {
+                auto parsed_version = domain::json_unsigned(version);
+                if (!parsed_version) {
+                    throw std::invalid_argument(parsed_version.error().message);
+                }
+                config.feature_versions.emplace(name, *parsed_version);
+            }
+        }
+        if (const auto slots_feature = config.feature_versions.find("key_slots");
+            slots_feature != config.feature_versions.end() && slots_feature->second != 1) {
+            return std::unexpected(Error{ErrorCode::unsupported, "unsupported key-slot feature version"});
         }
         const auto& slots = document.at("key_slots");
         if (!slots.is_array() || slots.empty() || slots.size() > 64
@@ -475,7 +486,7 @@ domain::Result<RepositoryConfig> parse_config(std::span<const std::byte> input) 
             KeySlot parsed;
             parsed.id = require_string(slot, "id");
             parsed.type = require_string(slot, "type");
-            if (!identifiers.insert(parsed.id).second
+            if (parsed.id.empty() || !identifiers.insert(parsed.id).second
                 || (parsed.type != "password" && parsed.type != "recovery")
                 || (!config.feature_versions.contains("key_slots") && parsed.type != "password")) {
                 return std::unexpected(Error{ErrorCode::unsupported, "invalid or duplicate key slot"});

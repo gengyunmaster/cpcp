@@ -32,7 +32,8 @@ domain::Result<DiffReport> diff_snapshots(
     const crypto::SecretBytes& password,
     std::uint64_t left,
     std::uint64_t right,
-    const DiffEventSink& sink
+    const DiffEventSink& sink,
+    bool repo_read_only = false
 );
 
 }

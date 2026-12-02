@@ -112,6 +112,18 @@ TEST_CASE("exported header can restore both configuration replicas") {
     REQUIRE(loaded.config.repository_uuid == config.repository_uuid);
 }
 
+TEST_CASE("configuration replicas cannot describe different repositories") {
+    TestDirectory directory("config-identity-test");
+    const auto first = cpcp::repository::create_config(password("password"), options()).value();
+    const auto second = cpcp::repository::create_config(password("password"), options()).value();
+    REQUIRE(cpcp::repository::export_config(first, directory.path() / "cpcp.config.json"));
+    REQUIRE(cpcp::repository::export_config(second, directory.path() / "cpcp.config.backup.json"));
+
+    const auto loaded = cpcp::repository::load_config(directory.path(), password("password"));
+    REQUIRE_FALSE(loaded);
+    REQUIRE(loaded.error().code == cpcp::domain::ErrorCode::integrity);
+}
+
 TEST_CASE("configuration rejects negative and overflowing numeric fields") {
     const auto config = cpcp::repository::create_config(password("password"), options()).value();
     auto document = nlohmann::json::parse(cpcp::repository::serialize_config(config).value());

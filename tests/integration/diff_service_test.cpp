@@ -67,6 +67,25 @@ TEST_CASE("snapshot diff reports both directions and change reasons") {
     REQUIRE(report.differences == 4);
     REQUIRE(report.left_status == "complete");
     REQUIRE(report.right_status == "complete");
+
+    const auto additional = root / "additional";
+    std::filesystem::create_directory(additional);
+    std::ofstream(additional / "root.txt") << "new root";
+    REQUIRE(cpcp::application::backup_add(repository, password(), {source, additional}, {}));
+    std::map<std::string, cpcp::application::DiffEvent> root_events;
+    const auto root_change = cpcp::application::diff_snapshots(
+        repository,
+        password(),
+        2,
+        3,
+        [&](const cpcp::application::DiffEvent& event) -> cpcp::domain::Result<void> {
+            root_events[event.path] = event;
+            return {};
+        },
+        true
+    ).value();
+    REQUIRE(root_events.at("root.txt").status == "added");
+    REQUIRE(root_change.differences == 1);
     std::filesystem::remove_all(root);
 }
 

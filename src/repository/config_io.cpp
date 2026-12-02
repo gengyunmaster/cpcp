@@ -2,6 +2,8 @@
 
 #include "platform/binary_file.hpp"
 
+#include <sodium.h>
+
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -160,6 +162,32 @@ domain::Result<UnlockedConfig> load_config(
             ErrorCode::authentication,
             "no readable configuration replica could be unlocked",
         });
+    }
+    if (candidates.size() == 2) {
+        const auto& left = candidates[0];
+        const auto& right = candidates[1];
+        if (left.config.repository_uuid != right.config.repository_uuid
+            || left.config.format_version != right.config.format_version
+            || left.config.chunk_size != right.config.chunk_size
+            || left.config.created_seconds != right.config.created_seconds
+            || left.config.created_nanoseconds != right.config.created_nanoseconds
+            || sodium_memcmp(
+                left.master_key.bytes().data(),
+                right.master_key.bytes().data(),
+                crypto::key_size
+            ) != 0) {
+            return std::unexpected(Error{ErrorCode::integrity, "configuration replicas describe different repositories"});
+        }
+        if (left.config.revision == right.config.revision) {
+            const auto left_serialized = serialize_config(left.config);
+            const auto right_serialized = serialize_config(right.config);
+            if (!left_serialized || !right_serialized) {
+                return std::unexpected(Error{ErrorCode::internal, "could not compare configuration replicas"});
+            }
+            if (*left_serialized != *right_serialized) {
+                return std::unexpected(Error{ErrorCode::integrity, "configuration replicas have divergent content at one revision"});
+            }
+        }
     }
 
     const auto selected = std::ranges::max_element(

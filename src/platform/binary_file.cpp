@@ -48,6 +48,12 @@ domain::Result<void> close_native(std::intptr_t handle) {
 }
 
 #ifdef _WIN32
+std::string windows_failure(std::string_view operation, const std::filesystem::path& path) {
+    const auto error = GetLastError();
+    return std::string(operation) + " failed for " + path.string()
+        + " with Windows error " + std::to_string(error);
+}
+
 domain::Result<void> validate_regular_handle(HANDLE handle) {
     BY_HANDLE_FILE_INFORMATION info{};
     if (!GetFileInformationByHandle(handle, &info)) {
@@ -81,7 +87,7 @@ domain::Result<BinaryFile> BinaryFile::create_new(const std::filesystem::path& p
         nullptr
     );
     if (handle == INVALID_HANDLE_VALUE) {
-        return std::unexpected(Error{ErrorCode::permanent_io, "CreateFileW failed"});
+        return std::unexpected(Error{ErrorCode::permanent_io, windows_failure("CreateFileW", path)});
     }
     return BinaryFile(reinterpret_cast<std::intptr_t>(handle));
 #else
@@ -109,7 +115,7 @@ domain::Result<BinaryFile> BinaryFile::open_read(const std::filesystem::path& pa
         nullptr
     );
     if (handle == INVALID_HANDLE_VALUE) {
-        return std::unexpected(Error{ErrorCode::permanent_io, "CreateFileW failed"});
+        return std::unexpected(Error{ErrorCode::permanent_io, windows_failure("CreateFileW", path)});
     }
     const auto regular = validate_regular_handle(handle);
     if (!regular) {
@@ -147,7 +153,7 @@ domain::Result<BinaryFile> BinaryFile::open_read_write(const std::filesystem::pa
         nullptr
     );
     if (handle == INVALID_HANDLE_VALUE) {
-        return std::unexpected(Error{ErrorCode::permanent_io, "CreateFileW failed"});
+        return std::unexpected(Error{ErrorCode::permanent_io, windows_failure("CreateFileW", path)});
     }
     const auto regular = validate_regular_handle(handle);
     if (!regular) {
@@ -433,7 +439,7 @@ domain::Result<void> set_modification_time(
         nullptr
     );
     if (handle == INVALID_HANDLE_VALUE) {
-        return std::unexpected(Error{ErrorCode::permanent_io, "CreateFileW failed while setting the timestamp"});
+        return std::unexpected(Error{ErrorCode::permanent_io, windows_failure("CreateFileW while setting the timestamp", path)});
     }
     FILETIME write_time{};
     write_time.dwLowDateTime = static_cast<DWORD>(ticks & 0xffffffffULL);
@@ -553,7 +559,7 @@ domain::Result<void> sync_directory(const std::filesystem::path& path) {
     if (directory == INVALID_HANDLE_VALUE) {
         return std::unexpected(Error{
             ErrorCode::permanent_io,
-            "CreateFileW failed for directory synchronization with error " + std::to_string(GetLastError()),
+            windows_failure("CreateFileW for directory synchronization", path),
         });
     }
     const auto succeeded = FlushFileBuffers(directory);
@@ -562,7 +568,8 @@ domain::Result<void> sync_directory(const std::filesystem::path& path) {
     if (!succeeded) {
         return std::unexpected(Error{
             ErrorCode::permanent_io,
-            "FlushFileBuffers failed for a directory with error " + std::to_string(error),
+            "FlushFileBuffers failed for directory " + path.string()
+                + " with Windows error " + std::to_string(error),
         });
     }
     if (!closed) {
@@ -598,7 +605,10 @@ domain::Result<void> publish_no_replace(
 ) {
 #ifdef _WIN32
     if (!MoveFileExW(temporary.c_str(), final.c_str(), MOVEFILE_WRITE_THROUGH)) {
-        return std::unexpected(Error{ErrorCode::permanent_io, "MoveFileExW failed"});
+        return std::unexpected(Error{
+            ErrorCode::permanent_io,
+            windows_failure("MoveFileExW", temporary) + "; destination " + final.string(),
+        });
     }
     return {};
 #elif defined(__linux__) && defined(SYS_renameat2)
@@ -636,7 +646,10 @@ domain::Result<void> replace_file(
             final.c_str(),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
         )) {
-        return std::unexpected(Error{ErrorCode::permanent_io, "MoveFileExW failed"});
+        return std::unexpected(Error{
+            ErrorCode::permanent_io,
+            windows_failure("MoveFileExW", temporary) + "; destination " + final.string(),
+        });
     }
     return {};
 #else

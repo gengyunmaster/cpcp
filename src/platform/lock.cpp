@@ -57,7 +57,12 @@ domain::Result<FileLock> FileLock::acquire(
         nullptr
     );
     if (handle == INVALID_HANDLE_VALUE) {
-        return std::unexpected(Error{ErrorCode::permanent_io, "cannot open repository lock"});
+        const auto error = GetLastError();
+        return std::unexpected(Error{
+            ErrorCode::permanent_io,
+            "cannot open repository lock " + path.string()
+                + " with Windows error " + std::to_string(error),
+        });
     }
     FileLock result(reinterpret_cast<std::intptr_t>(handle));
     const DWORD flags = mode == LockMode::exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0;

@@ -8,6 +8,7 @@
 #include <charconv>
 #include <chrono>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 namespace cpcp::repository {
@@ -30,32 +31,24 @@ std::string uint_string(std::uint64_t value) {
 }
 
 domain::Result<std::uint64_t> parse_uint_string(const json& value) {
-    if (!value.is_string()) {
-        return std::unexpected(Error{ErrorCode::integrity, "expected an integer string"});
-    }
-    const auto text = value.get<std::string>();
-    std::uint64_t result = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
-        return std::unexpected(Error{ErrorCode::integrity, "invalid integer string"});
-    }
-    return result;
+    return domain::json_unsigned_string(value);
 }
 
 std::string require_string(const json& object, std::string_view key) {
-    const auto& value = object.at(std::string(key));
-    if (!value.is_string()) {
-        throw std::invalid_argument("expected a JSON string");
+    auto value = domain::json_string(object.at(std::string(key)));
+    if (!value) {
+        throw std::invalid_argument(value.error().message);
     }
-    return value.get<std::string>();
+    return std::move(*value);
 }
 
-std::uint64_t require_uint(const json& object, std::string_view key) {
-    const auto& value = object.at(std::string(key));
-    if (!value.is_number_unsigned() && !value.is_number_integer()) {
-        throw std::invalid_argument("expected a JSON integer");
+template<std::unsigned_integral T = std::uint64_t>
+T require_uint(const json& object, std::string_view key) {
+    auto value = domain::json_unsigned_as<T>(object.at(std::string(key)));
+    if (!value) {
+        throw std::invalid_argument(value.error().message);
     }
-    return value.get<std::uint64_t>();
+    return *value;
 }
 
 std::uint64_t require_string_uint(const json& object, std::string_view key) {
@@ -223,11 +216,18 @@ SnapshotSummary parse_summary(const json& document) {
         summary.parent_summary_digest = require_hex<32>(document, "parent_summary_digest");
     }
     const auto& created = document.at("created_at");
-    summary.created_seconds = static_cast<std::int64_t>(require_string_uint(created, "seconds"));
-    summary.created_nanoseconds = static_cast<std::uint32_t>(require_uint(created, "nanoseconds"));
+    const auto created_seconds = require_string_uint(created, "seconds");
+    if (created_seconds > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        throw std::invalid_argument("snapshot creation timestamp is out of range");
+    }
+    summary.created_seconds = static_cast<std::int64_t>(created_seconds);
+    summary.created_nanoseconds = require_uint<std::uint32_t>(created, "nanoseconds");
+    if (summary.created_nanoseconds > 999999999) {
+        throw std::invalid_argument("snapshot creation nanoseconds are out of range");
+    }
     for (const auto& root : document.at("roots")) {
         summary.roots.push_back(RootInfo{
-            static_cast<std::uint32_t>(require_uint(root, "index")),
+            require_uint<std::uint32_t>(root, "index"),
             require_hex<16>(root, "uuid"),
             require_string(root, "label"),
             require_string(root, "path"),
@@ -500,6 +500,7 @@ domain::Result<SnapshotWriter> SnapshotWriter::create(
         summary.parent_summary_digest = parent->main_ciphertext_digest;
         summary.context.lineage_uuid = parent->context.lineage_uuid;
     }
+    context = summary.context;
     const auto now = std::chrono::system_clock::now().time_since_epoch();
     const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now);
     summary.created_seconds = seconds.count();
@@ -599,7 +600,7 @@ domain::Result<void> SnapshotWriter::append_directory(const DirectoryInfo& direc
         {"root", directory.root},
         {"path", directory.path},
         {"mtime", {
-            {"seconds", uint_string(static_cast<std::uint64_t>(directory.mtime_seconds))},
+            {"seconds", std::to_string(directory.mtime_seconds)},
             {"nanoseconds", directory.mtime_nanoseconds},
         }},
         {"mode", directory.mode},
@@ -641,7 +642,7 @@ domain::Result<void> SnapshotWriter::append_file_header(const FileInfo& file) {
         {"chunk_count", uint_string(file.chunk_count)},
         {"file_id", crypto::to_hex(file.file_id)},
         {"mtime", {
-            {"seconds", uint_string(static_cast<std::uint64_t>(file.mtime_seconds))},
+            {"seconds", std::to_string(file.mtime_seconds)},
             {"nanoseconds", file.mtime_nanoseconds},
         }},
         {"mode", file.mode},

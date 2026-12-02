@@ -7,6 +7,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <span>
 #include <string>
 
@@ -109,6 +110,22 @@ TEST_CASE("exported header can restore both configuration replicas") {
 
     REQUIRE_FALSE(loaded.degraded_redundancy);
     REQUIRE(loaded.config.repository_uuid == config.repository_uuid);
+}
+
+TEST_CASE("configuration rejects negative and overflowing numeric fields") {
+    const auto config = cpcp::repository::create_config(password("password"), options()).value();
+    auto document = nlohmann::json::parse(cpcp::repository::serialize_config(config).value());
+    document["chunk_size"] = -1;
+    REQUIRE_FALSE(cpcp::repository::parse_config(to_bytes(document.dump())));
+
+    document = nlohmann::json::parse(cpcp::repository::serialize_config(config).value());
+    document["created_at"]["nanoseconds"] = std::numeric_limits<std::uint64_t>::max();
+    REQUIRE_FALSE(cpcp::repository::parse_config(to_bytes(document.dump())));
+
+    REQUIRE_FALSE(cpcp::domain::json_unsigned_string(nlohmann::json("01")));
+    REQUIRE(cpcp::domain::json_unsigned_string(nlohmann::json("0")));
+    REQUIRE(cpcp::domain::json_signed_string(nlohmann::json("-1")));
+    REQUIRE_FALSE(cpcp::domain::json_unsigned(nlohmann::json(-1)));
 }
 
 TEST_CASE("strict JSON rejects duplicate keys and excessive nesting") {

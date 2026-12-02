@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <charconv>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -114,6 +115,47 @@ Result<nlohmann::json> parse_bounded_json(
     } catch (const nlohmann::json::exception& error) {
         return fail<nlohmann::json>(ErrorCode::integrity, error.what());
     }
+}
+
+Result<std::string> json_string(const nlohmann::json& value) {
+    if (!value.is_string()) {
+        return fail<std::string>(ErrorCode::integrity, "expected a JSON string");
+    }
+    return value.get<std::string>();
+}
+
+Result<std::uint64_t> json_unsigned(const nlohmann::json& value) {
+    if (!value.is_number_unsigned()) {
+        return fail<std::uint64_t>(ErrorCode::integrity, "expected a nonnegative JSON integer");
+    }
+    return value.get<std::uint64_t>();
+}
+
+namespace {
+
+template<typename T>
+Result<T> parse_canonical_decimal(const nlohmann::json& value, std::string_view description) {
+    const auto text = json_string(value);
+    if (!text) {
+        return std::unexpected(text.error());
+    }
+    T result = 0;
+    const auto parsed = std::from_chars(text->data(), text->data() + text->size(), result);
+    if (text->empty() || parsed.ec != std::errc{} || parsed.ptr != text->data() + text->size()
+        || std::to_string(result) != *text) {
+        return fail<T>(ErrorCode::integrity, "invalid or non-canonical " + std::string(description));
+    }
+    return result;
+}
+
+}
+
+Result<std::uint64_t> json_unsigned_string(const nlohmann::json& value) {
+    return parse_canonical_decimal<std::uint64_t>(value, "unsigned decimal string");
+}
+
+Result<std::int64_t> json_signed_string(const nlohmann::json& value) {
+    return parse_canonical_decimal<std::int64_t>(value, "signed decimal string");
 }
 
 }

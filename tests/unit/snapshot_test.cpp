@@ -126,7 +126,7 @@ SnapshotSummary write_snapshot(Fixture& fixture) {
         cpcp::crypto::random_uuid()
     ).value();
     REQUIRE(writer.append_root(RootInfo{0, cpcp::crypto::random_uuid(), "Documents", "/home/alice/Documents"}));
-    REQUIRE(writer.append_directory(DirectoryInfo{0, "", 100, 20, 0644}));
+    REQUIRE(writer.append_directory(DirectoryInfo{0, "", -1, 500000000, 0644}));
     REQUIRE(writer.append_file_header(FileInfo{
         0,
         0,
@@ -134,8 +134,8 @@ SnapshotSummary write_snapshot(Fixture& fixture) {
         5,
         1,
         cpcp::crypto::compute_file_id(id_key, 5, std::span(&chunk, 1)).value(),
-        100,
-        20,
+        -1,
+        500000000,
         0644,
     }));
     REQUIRE(writer.append_chunk_batch(ChunkBatch{0, 0, {chunk}}));
@@ -171,9 +171,15 @@ TEST_CASE("snapshot stream and summary round trip through typed records") {
     const auto root = reader.next().value();
     REQUIRE(cpcp::repository::parse_root(*root));
     const auto directory = reader.next().value();
-    REQUIRE(cpcp::repository::parse_directory(*directory));
+    const auto parsed_directory = cpcp::repository::parse_directory(*directory);
+    REQUIRE(parsed_directory);
+    REQUIRE(parsed_directory->mtime_seconds == -1);
+    REQUIRE(parsed_directory->mtime_nanoseconds == 500000000);
     const auto file = reader.next().value();
-    REQUIRE(cpcp::repository::parse_file_header(*file));
+    const auto parsed_file = cpcp::repository::parse_file_header(*file);
+    REQUIRE(parsed_file);
+    REQUIRE(parsed_file->mtime_seconds == -1);
+    REQUIRE(parsed_file->mtime_nanoseconds == 500000000);
     const auto chunks = reader.next().value();
     REQUIRE(cpcp::repository::parse_chunk_batch(*chunks));
     const auto end = reader.next().value();

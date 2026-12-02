@@ -3,6 +3,7 @@
 #include "application/inspection_service.hpp"
 #include "crypto/file_identity.hpp"
 #include "domain/compression.hpp"
+#include "domain/strict_json.hpp"
 #include "platform/cancellation.hpp"
 #include "platform/lock.hpp"
 #include "repository/chunk_set.hpp"
@@ -109,29 +110,11 @@ json source_json(const platform::FileMetadata& source) {
 }
 
 domain::Result<std::uint64_t> uint_value(const json& value) {
-    if (!value.is_string()) {
-        return std::unexpected(Error{ErrorCode::integrity, "expected a decimal string"});
-    }
-    const auto text = value.get<std::string>();
-    std::uint64_t result = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
-        return std::unexpected(Error{ErrorCode::integrity, "invalid decimal string"});
-    }
-    return result;
+    return domain::json_unsigned_string(value);
 }
 
 domain::Result<std::int64_t> int_value(const json& value) {
-    if (!value.is_string()) {
-        return std::unexpected(Error{ErrorCode::integrity, "expected a signed decimal string"});
-    }
-    const auto text = value.get<std::string>();
-    std::int64_t result = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
-        return std::unexpected(Error{ErrorCode::integrity, "invalid signed decimal string"});
-    }
-    return result;
+    return domain::json_signed_string(value);
 }
 
 domain::Result<SessionSpec> parse_session(const json& payload) {

@@ -24,39 +24,44 @@ json parse_document(const storage::SpoolRecord& record, std::string_view schema)
 }
 
 std::string require_string(const json& object, std::string_view key) {
-    const auto& value = object.at(std::string(key));
-    if (!value.is_string()) {
-        throw std::invalid_argument("expected a JSON string");
+    auto value = domain::json_string(object.at(std::string(key)));
+    if (!value) {
+        throw std::invalid_argument(value.error().message);
     }
-    return value.get<std::string>();
+    return std::move(*value);
 }
 
-std::uint64_t require_uint(const json& object, std::string_view key) {
-    const auto& value = object.at(std::string(key));
-    if (!value.is_number_unsigned() && !value.is_number_integer()) {
-        throw std::invalid_argument("expected a JSON integer");
+template<std::unsigned_integral T = std::uint64_t>
+T require_uint(const json& object, std::string_view key) {
+    auto value = domain::json_unsigned_as<T>(object.at(std::string(key)));
+    if (!value) {
+        throw std::invalid_argument(value.error().message);
     }
-    return value.get<std::uint64_t>();
+    return *value;
 }
 
 std::uint64_t require_uint_string(const json& object, std::string_view key) {
-    const auto text = require_string(object, key);
-    std::uint64_t result = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
-        throw std::invalid_argument("invalid unsigned integer string");
+    auto value = domain::json_unsigned_string(object.at(std::string(key)));
+    if (!value) {
+        throw std::invalid_argument(value.error().message);
     }
-    return result;
+    return *value;
 }
 
 std::int64_t require_int_string(const json& object, std::string_view key) {
-    const auto text = require_string(object, key);
-    std::int64_t result = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
-        throw std::invalid_argument("invalid signed integer string");
+    auto value = domain::json_signed_string(object.at(std::string(key)));
+    if (!value) {
+        throw std::invalid_argument(value.error().message);
     }
-    return result;
+    return *value;
+}
+
+std::uint32_t require_nanoseconds(const json& object) {
+    const auto value = require_uint<std::uint32_t>(object, "nanoseconds");
+    if (value > 999999999) {
+        throw std::invalid_argument("timestamp nanoseconds are out of range");
+    }
+    return value;
 }
 
 template<std::size_t N>
@@ -122,7 +127,7 @@ domain::Result<SnapshotHeaderInfo> parse_snapshot_header(
         SnapshotHeaderInfo header;
         const auto& created = document.at("created_at");
         header.created_seconds = require_int_string(created, "seconds");
-        header.created_nanoseconds = static_cast<std::uint32_t>(require_uint(created, "nanoseconds"));
+        header.created_nanoseconds = require_nanoseconds(created);
         header.tool_version = require_string(document, "tool_version");
         if (document.contains("tag") && !document.at("tag").is_null()) {
             header.tag = require_string(document, "tag");
@@ -157,7 +162,7 @@ domain::Result<RootInfo> parse_root(const storage::SpoolRecord& record) {
     try {
         const auto document = parse_document(record, "cpcp.root.v1");
         return RootInfo{
-            static_cast<std::uint32_t>(require_uint(document, "index")),
+            require_uint<std::uint32_t>(document, "index"),
             require_hex<16>(document, "uuid"),
             require_string(document, "label"),
             require_string(document, "path"),
@@ -172,11 +177,11 @@ domain::Result<DirectoryInfo> parse_directory(const storage::SpoolRecord& record
         const auto document = parse_document(record, "cpcp.directory.v1");
         const auto& mtime = document.at("mtime");
         return DirectoryInfo{
-            static_cast<std::uint32_t>(require_uint(document, "root")),
+            require_uint<std::uint32_t>(document, "root"),
             require_string(document, "path"),
             require_int_string(mtime, "seconds"),
-            static_cast<std::uint32_t>(require_uint(mtime, "nanoseconds")),
-            static_cast<std::uint32_t>(require_uint(document, "mode")),
+            require_nanoseconds(mtime),
+            require_uint<std::uint32_t>(document, "mode"),
         };
     } catch (const std::exception& error) {
         return std::unexpected(Error{ErrorCode::integrity, error.what()});
@@ -188,12 +193,12 @@ domain::Result<SymlinkInfo> parse_symlink(const storage::SpoolRecord& record) {
         const auto document = parse_document(record, "cpcp.symlink.v1");
         const auto& mtime = document.at("mtime");
         return SymlinkInfo{
-            static_cast<std::uint32_t>(require_uint(document, "root")),
+            require_uint<std::uint32_t>(document, "root"),
             require_string(document, "path"),
             require_string(document, "target"),
             require_int_string(mtime, "seconds"),
-            static_cast<std::uint32_t>(require_uint(mtime, "nanoseconds")),
-            static_cast<std::uint32_t>(require_uint(document, "mode")),
+            require_nanoseconds(mtime),
+            require_uint<std::uint32_t>(document, "mode"),
         };
     } catch (const std::exception& error) {
         return std::unexpected(Error{ErrorCode::integrity, error.what()});
@@ -204,11 +209,11 @@ domain::Result<OwnershipInfo> parse_ownership(const storage::SpoolRecord& record
     try {
         const auto document = parse_document(record, "cpcp.ownership.v1");
         return OwnershipInfo{
-            static_cast<std::uint32_t>(require_uint(document, "root")),
+            require_uint<std::uint32_t>(document, "root"),
             require_string(document, "path"),
             require_uint_string(document, "uid"),
             require_uint_string(document, "gid"),
-            document.contains("mode") ? static_cast<std::uint32_t>(require_uint(document, "mode")) : 0,
+            document.contains("mode") ? require_uint<std::uint32_t>(document, "mode") : 0,
         };
     } catch (const std::exception& error) {
         return std::unexpected(Error{ErrorCode::integrity, error.what()});
@@ -221,14 +226,14 @@ domain::Result<FileInfo> parse_file_header(const storage::SpoolRecord& record) {
         const auto& mtime = document.at("mtime");
         return FileInfo{
             require_uint_string(document, "sequence"),
-            static_cast<std::uint32_t>(require_uint(document, "root")),
+            require_uint<std::uint32_t>(document, "root"),
             require_string(document, "path"),
             require_uint_string(document, "size"),
             require_uint_string(document, "chunk_count"),
             require_hex<32>(document, "file_id"),
             require_int_string(mtime, "seconds"),
-            static_cast<std::uint32_t>(require_uint(mtime, "nanoseconds")),
-            static_cast<std::uint32_t>(require_uint(document, "mode")),
+            require_nanoseconds(mtime),
+            require_uint<std::uint32_t>(document, "mode"),
         };
     } catch (const std::exception& error) {
         return std::unexpected(Error{ErrorCode::integrity, error.what()});
@@ -241,13 +246,23 @@ domain::Result<ChunkBatch> parse_chunk_batch(const storage::SpoolRecord& record)
         ChunkBatch batch;
         batch.file = require_uint_string(document, "file");
         batch.batch = require_uint_string(document, "batch");
-        for (const auto& chunk : document.at("chunks")) {
+        const auto& chunks = document.at("chunks");
+        if (!chunks.is_array() || chunks.size() > 64) {
+            throw std::invalid_argument("chunk batch must contain at most 64 descriptors");
+        }
+        for (const auto& chunk : chunks) {
+            const auto encoding = chunk.contains("encoding")
+                ? domain::json_unsigned_as<std::uint16_t>(chunk.at("encoding"))
+                : domain::Result<std::uint16_t>(0);
+            if (!encoding) {
+                throw std::invalid_argument(encoding.error().message);
+            }
             batch.chunks.push_back(crypto::ChunkDescriptor{
                 require_hex<32>(chunk, "id"),
-                static_cast<std::uint32_t>(require_uint(chunk, "plain")),
+                require_uint<std::uint32_t>(chunk, "plain"),
                 require_uint_string(chunk, "stored"),
-                chunk.contains("version") ? static_cast<std::uint32_t>(require_uint(chunk, "version")) : 1,
-                static_cast<std::uint16_t>(chunk.contains("encoding") ? require_uint(chunk, "encoding") : 0),
+                chunk.contains("version") ? require_uint<std::uint32_t>(chunk, "version") : 1,
+                *encoding,
             });
         }
         return batch;
@@ -273,7 +288,7 @@ domain::Result<PolicySkip> parse_policy_skip(const storage::SpoolRecord& record)
     try {
         const auto document = parse_document(record, "cpcp.policy-skip.v1");
         return PolicySkip{
-            static_cast<std::uint32_t>(require_uint(document, "root")),
+            require_uint<std::uint32_t>(document, "root"),
             require_string(document, "path"),
             require_string(document, "reason"),
         };
@@ -286,7 +301,7 @@ domain::Result<FailureInfo> parse_failure(const storage::SpoolRecord& record) {
     try {
         const auto document = parse_document(record, "cpcp.failure.v1");
         return FailureInfo{
-            static_cast<std::uint32_t>(require_uint(document, "root")),
+            require_uint<std::uint32_t>(document, "root"),
             require_string(document, "path"),
             require_string(document, "reason"),
         };

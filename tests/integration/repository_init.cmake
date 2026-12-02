@@ -76,4 +76,32 @@ if(NOT missing_result EQUAL 2)
     message(FATAL_ERROR "Missing non-interactive password returned ${missing_result}, expected 2")
 endif()
 
+string(REPEAT "a" 1024 maximum_password)
+file(WRITE "${root}/maximum-password.txt" "${maximum_password}\n")
+file(CHMOD "${root}/maximum-password.txt" PERMISSIONS OWNER_READ OWNER_WRITE)
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" repo init "${root}/maximum-password-repo"
+        --password-file "${root}/maximum-password.txt"
+        --kdf-memory 8MiB --kdf-iterations 1 --chunk-size 1MiB
+    RESULT_VARIABLE maximum_result
+    ERROR_VARIABLE maximum_error
+)
+if(NOT maximum_result EQUAL 0)
+    message(FATAL_ERROR "A 1024-byte password with a newline failed: ${maximum_error}")
+endif()
+
+if(NOT WIN32)
+    file(WRITE "${root}/exposed-password.txt" "test password\n")
+    file(CHMOD "${root}/exposed-password.txt" PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ)
+    execute_process(
+        COMMAND "${CPCP_EXECUTABLE}" repo export-header "${root}/exposed.json"
+            --repo "${root}/repo" --password-file "${root}/exposed-password.txt"
+        RESULT_VARIABLE exposed_result
+        ERROR_VARIABLE exposed_error
+    )
+    if(NOT exposed_result EQUAL 2 OR EXISTS "${root}/exposed.json")
+        message(FATAL_ERROR "Exposed password-file permissions were not rejected")
+    endif()
+endif()
+
 file(REMOVE_RECURSE "${root}")

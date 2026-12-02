@@ -30,5 +30,6 @@ private:
 };
 
 domain::Result<void> initialize_crypto();
+void secure_zero(std::span<std::byte> bytes) noexcept;
 
 }

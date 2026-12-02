@@ -17,6 +17,12 @@ domain::Result<void> initialize_crypto() {
     return {};
 }
 
+void secure_zero(std::span<std::byte> bytes) noexcept {
+    if (!bytes.empty()) {
+        sodium_memzero(bytes.data(), bytes.size());
+    }
+}
+
 SecretBytes::SecretBytes(std::size_t size, unsigned char* data)
     : size_(size), data_(data) {
 }

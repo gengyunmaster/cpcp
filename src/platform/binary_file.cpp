@@ -47,6 +47,23 @@ domain::Result<void> close_native(std::intptr_t handle) {
     return {};
 }
 
+#ifdef _WIN32
+domain::Result<void> validate_regular_handle(HANDLE handle) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(handle, &info)) {
+        return std::unexpected(Error{ErrorCode::permanent_io, "GetFileInformationByHandle failed"});
+    }
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return std::unexpected(Error{
+            ErrorCode::permanent_io,
+            "file is not a regular non-reparse-point file",
+        });
+    }
+    return {};
+}
+#endif
+
 }
 
 BinaryFile::BinaryFile(std::intptr_t handle) : handle_(handle) {
@@ -94,6 +111,11 @@ domain::Result<BinaryFile> BinaryFile::open_read(const std::filesystem::path& pa
     if (handle == INVALID_HANDLE_VALUE) {
         return std::unexpected(Error{ErrorCode::permanent_io, "CreateFileW failed"});
     }
+    const auto regular = validate_regular_handle(handle);
+    if (!regular) {
+        CloseHandle(handle);
+        return std::unexpected(regular.error());
+    }
     return BinaryFile(reinterpret_cast<std::intptr_t>(handle));
 #else
     int flags = O_RDONLY | O_CLOEXEC;
@@ -126,6 +148,11 @@ domain::Result<BinaryFile> BinaryFile::open_read_write(const std::filesystem::pa
     );
     if (handle == INVALID_HANDLE_VALUE) {
         return std::unexpected(Error{ErrorCode::permanent_io, "CreateFileW failed"});
+    }
+    const auto regular = validate_regular_handle(handle);
+    if (!regular) {
+        CloseHandle(handle);
+        return std::unexpected(regular.error());
     }
     return BinaryFile(reinterpret_cast<std::intptr_t>(handle));
 #else
@@ -452,11 +479,34 @@ domain::Result<void> set_ownership(
 
 domain::Result<void> sync_directory(const std::filesystem::path& path) {
 #ifdef _WIN32
-    static_cast<void>(path);
-    return std::unexpected(Error{
-        ErrorCode::unsupported,
-        "directory synchronization is not yet implemented on Windows",
-    });
+    const HANDLE directory = CreateFileW(
+        path.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr
+    );
+    if (directory == INVALID_HANDLE_VALUE) {
+        return std::unexpected(Error{
+            ErrorCode::permanent_io,
+            "CreateFileW failed for directory synchronization with error " + std::to_string(GetLastError()),
+        });
+    }
+    const auto succeeded = FlushFileBuffers(directory);
+    const auto error = succeeded ? ERROR_SUCCESS : GetLastError();
+    const auto closed = CloseHandle(directory);
+    if (!succeeded) {
+        return std::unexpected(Error{
+            ErrorCode::permanent_io,
+            "FlushFileBuffers failed for a directory with error " + std::to_string(error),
+        });
+    }
+    if (!closed) {
+        return std::unexpected(Error{ErrorCode::permanent_io, "CloseHandle failed for a directory"});
+    }
+    return {};
 #else
     int flags = O_RDONLY | O_CLOEXEC;
 #ifdef O_DIRECTORY

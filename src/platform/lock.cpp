@@ -23,25 +23,36 @@ FileLock::FileLock(std::intptr_t handle) : handle_(handle) {
 
 domain::Result<FileLock> FileLock::acquire(
     const std::filesystem::path& path,
-    LockMode mode
+    LockMode mode,
+    bool create_if_missing
 ) {
-    if (!std::filesystem::exists(path)) {
+    std::error_code error;
+    const auto exists = std::filesystem::exists(path, error);
+    if (error) {
+        return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
+    }
+    if (!exists) {
+        if (!create_if_missing) {
+            return std::unexpected(Error{ErrorCode::permanent_io, "repository lock file is missing"});
+        }
         auto created = BinaryFile::create_new(path);
         if (created) {
             const auto closed = created->close();
             if (!closed) {
                 return std::unexpected(closed.error());
             }
+        } else if (!std::filesystem::exists(path, error) || error) {
+            return std::unexpected(created.error());
         }
     }
 #ifdef _WIN32
     HANDLE handle = CreateFileW(
         path.c_str(),
-        GENERIC_READ | GENERIC_WRITE,
+        mode == LockMode::shared ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
         OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr
     );
     if (handle == INVALID_HANDLE_VALUE) {
@@ -62,7 +73,11 @@ domain::Result<FileLock> FileLock::acquire(
     }
     return result;
 #else
-    const int handle = open(path.c_str(), O_RDWR | O_CLOEXEC);
+    int flags = (mode == LockMode::shared ? O_RDONLY : O_RDWR) | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const int handle = open(path.c_str(), flags);
     if (handle < 0) {
         return std::unexpected(Error{ErrorCode::permanent_io, "cannot open repository lock"});
     }
@@ -150,7 +165,7 @@ domain::Result<RepositoryLocks> RepositoryLocks::read(
     const std::filesystem::path& repository
 ) {
     RepositoryLocks result;
-    auto lifecycle = FileLock::acquire(repository / "lock", LockMode::shared);
+    auto lifecycle = FileLock::acquire(repository / "lock", LockMode::shared, false);
     if (!lifecycle) {
         return std::unexpected(lifecycle.error());
     }

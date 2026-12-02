@@ -14,6 +14,11 @@
 
 namespace cpcp::repository {
 
+struct ValidationCounts {
+    std::uint64_t current_validated = 0;
+    std::uint64_t prior_evidence = 0;
+};
+
 struct ChunkMetadata {
     crypto::Digest id;
     std::uint32_t plaintext_length;
@@ -46,6 +51,7 @@ public:
     void set_revalidate_all(bool enabled);
     void set_read_only_planning(bool enabled);
     std::vector<ValidatedObject> validated_objects() const;
+    ValidationCounts validation_counts() const;
 
 private:
     struct CachedCheck {

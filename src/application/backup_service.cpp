@@ -1842,6 +1842,9 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
         return std::unexpected(commitment.error());
     }
     runtime.stats.chunk_set_commitment = *commitment;
+    const auto validation = runtime.store.validation_counts();
+    runtime.stats.current_validated_objects = validation.current_validated;
+    runtime.stats.prior_evidence_objects = validation.prior_evidence;
     auto summary = runtime.writer.finish(
         runtime.stats,
         runtime.failed == 0 ? "complete" : "partial",
@@ -2045,6 +2048,9 @@ domain::Result<BackupReport> plan_backup(
         return std::unexpected(Error{ErrorCode::source_changed, std::to_string(failed) + " required entries failed during dry-run"});
     }
     summary.stats.selection = repository::SelectionStats{skipped, failed};
+    const auto validation = store->validation_counts();
+    summary.stats.current_validated_objects = validation.current_validated;
+    summary.stats.prior_evidence_objects = validation.prior_evidence;
     return BackupReport{std::move(summary), skipped, {}, false};
 }
 

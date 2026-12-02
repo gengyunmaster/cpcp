@@ -84,6 +84,8 @@ int run_backup_add_command(
                 {"new_chunks", std::to_string(snapshot.stats.new_chunks)},
                 {"deduplicated_chunks", std::to_string(snapshot.stats.deduplicated_chunks)},
                 {"source_reused_files", std::to_string(snapshot.stats.source_reused_files)},
+                {"current_validated_objects", std::to_string(snapshot.stats.current_validated_objects)},
+                {"prior_evidence_objects", std::to_string(snapshot.stats.prior_evidence_objects)},
             }},
             {"skipped_entries", std::to_string(report->skipped_entries)},
             {"failed_entries", std::to_string(snapshot.stats.selection
@@ -317,6 +319,8 @@ int run_backup_resume_command(
                 {"files", std::to_string(report->snapshot.stats.files)},
                 {"new_chunks", std::to_string(report->snapshot.stats.new_chunks)},
                 {"deduplicated_chunks", std::to_string(report->snapshot.stats.deduplicated_chunks)},
+                {"current_validated_objects", std::to_string(report->snapshot.stats.current_validated_objects)},
+                {"prior_evidence_objects", std::to_string(report->snapshot.stats.prior_evidence_objects)},
             }},
         }.dump(2) << '\n';
     } else {

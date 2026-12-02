@@ -36,12 +36,16 @@ TEST_CASE("incremental backups distinguish source reuse from full source reads")
     REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
     const auto first = cpcp::application::backup_add(repository, password(), {source}, {}).value();
     REQUIRE(first.snapshot.stats.source_reused_files == 0);
+    REQUIRE(first.snapshot.stats.current_validated_objects == 2);
+    REQUIRE(first.snapshot.stats.prior_evidence_objects == 0);
 
     const auto incremental = cpcp::application::backup_add(repository, password(), {source}, {}).value();
     REQUIRE(incremental.snapshot.stats.files == 2);
     REQUIRE(incremental.snapshot.stats.source_reused_files == 2);
     REQUIRE(incremental.snapshot.stats.new_chunks == 0);
     REQUIRE(incremental.snapshot.stats.deduplicated_chunks == 2);
+    REQUIRE(incremental.snapshot.stats.current_validated_objects == 0);
+    REQUIRE(incremental.snapshot.stats.prior_evidence_objects == 2);
     REQUIRE(cpcp::application::verify_repository(
         repository,
         password(),
@@ -53,6 +57,14 @@ TEST_CASE("incremental backups distinguish source reuse from full source reads")
     const auto reread = cpcp::application::backup_add(repository, password(), {source}, full).value();
     REQUIRE(reread.snapshot.stats.source_reused_files == 0);
     REQUIRE(reread.snapshot.stats.deduplicated_chunks == 2);
+    REQUIRE(reread.snapshot.stats.current_validated_objects == 0);
+    REQUIRE(reread.snapshot.stats.prior_evidence_objects == 2);
+
+    cpcp::application::BackupOptions revalidate;
+    revalidate.revalidate_all = true;
+    const auto revalidated = cpcp::application::backup_add(repository, password(), {source}, revalidate).value();
+    REQUIRE(revalidated.snapshot.stats.current_validated_objects == 2);
+    REQUIRE(revalidated.snapshot.stats.prior_evidence_objects == 0);
 
     const auto changed_time = std::filesystem::last_write_time(source / "a.txt") + std::chrono::seconds(1);
     std::filesystem::last_write_time(source / "a.txt", changed_time);

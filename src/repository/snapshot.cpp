@@ -113,6 +113,8 @@ json stats_json(const SnapshotStats& stats) {
         {"new_chunks", uint_string(stats.new_chunks)},
         {"deduplicated_chunks", uint_string(stats.deduplicated_chunks)},
         {"source_reused_files", uint_string(stats.source_reused_files)},
+        {"current_validated_objects", uint_string(stats.current_validated_objects)},
+        {"prior_evidence_objects", uint_string(stats.prior_evidence_objects)},
         {"chunk_set_commitment", crypto::to_hex(stats.chunk_set_commitment)},
     };
     if (stats.selection) {
@@ -134,6 +136,12 @@ SnapshotStats parse_stats(const json& object) {
     stats.deduplicated_chunks = require_string_uint(object, "deduplicated_chunks");
     if (object.contains("source_reused_files")) {
         stats.source_reused_files = require_string_uint(object, "source_reused_files");
+    }
+    if (object.contains("current_validated_objects")) {
+        stats.current_validated_objects = require_string_uint(object, "current_validated_objects");
+    }
+    if (object.contains("prior_evidence_objects")) {
+        stats.prior_evidence_objects = require_string_uint(object, "prior_evidence_objects");
     }
     stats.chunk_set_commitment = require_hex<32>(object, "chunk_set_commitment");
     if (object.contains("selection")) {

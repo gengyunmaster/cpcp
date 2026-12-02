@@ -327,6 +327,9 @@ domain::Result<std::optional<SpoolRecord>> SessionSpoolReader::next() {
     Bytes decoded = std::move(plaintext).value();
     if (decoded.size() >= 8 && decoded[0] == std::byte{'C'} && decoded[1] == std::byte{'P'}
         && decoded[2] == std::byte{'Z'} && decoded[3] == std::byte{'1'}) {
+        if (type != RecordType::chunk_batch) {
+            return std::unexpected(Error{ErrorCode::integrity, "compressed payload has a non-chunk record type"});
+        }
         const auto raw_length = decode_u32(std::span(decoded).subspan(4, 4));
         if (raw_length > crypto::snapshot_frame_limit) {
             return std::unexpected(Error{ErrorCode::integrity, "compressed spool record exceeds its bound"});

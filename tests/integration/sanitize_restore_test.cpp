@@ -27,10 +27,10 @@ TEST_CASE("name sanitization is deterministic, mapped, and dry-run safe") {
     const auto repository = root / "repo";
     const auto source = root / "source";
     std::filesystem::create_directories(source);
-    std::vector<std::string> names{"CON", "trail.", "percent%.txt", "normal.txt"};
-#ifndef _WIN32
-    names.emplace_back("back\\slash.txt");
-    names.emplace_back("colon:name.txt");
+#ifdef _WIN32
+    std::vector<std::string> names{"percent%.txt", "normal.txt"};
+#else
+    std::vector<std::string> names{"CON", "trail.", "percent%.txt", "normal.txt", "back\\slash.txt", "colon:name.txt"};
 #endif
     for (const auto& name : names) {
         std::ofstream(source / name) << name;
@@ -53,8 +53,10 @@ TEST_CASE("name sanitization is deterministic, mapped, and dry-run safe") {
     restore.destination = root / "restored";
     restore.sanitize_names = true;
     REQUIRE(cpcp::application::restore_snapshot(repository, password(), 1, restore));
+#ifndef _WIN32
     REQUIRE(std::filesystem::exists(restore.destination / "source" / "%43ON"));
     REQUIRE(std::filesystem::exists(restore.destination / "source" / "trail%2E"));
+#endif
     REQUIRE(std::filesystem::exists(restore.destination / "source" / "percent%25.txt"));
     REQUIRE(std::filesystem::exists(restore.destination / "source" / "normal.txt"));
 #ifndef _WIN32
@@ -63,8 +65,10 @@ TEST_CASE("name sanitization is deterministic, mapped, and dry-run safe") {
 #endif
     std::ifstream map_input(restore.destination / "cpcp-name-map.ndjson", std::ios::binary);
     const std::string map((std::istreambuf_iterator<char>(map_input)), std::istreambuf_iterator<char>());
+#ifndef _WIN32
     REQUIRE(map.find("\"original_path\":\"CON\"") != std::string::npos);
     REQUIRE(map.find("\"restored_path\":\"source/%43ON\"") != std::string::npos);
+#endif
 
     cpcp::application::RestoreOptions selected;
     selected.destination = root / "selected";

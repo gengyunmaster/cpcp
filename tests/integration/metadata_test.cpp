@@ -19,6 +19,7 @@ cpcp::crypto::SecretBytes password() {
     return cpcp::crypto::SecretBytes::copy(bytes).value();
 }
 
+#ifndef _WIN32
 TEST_CASE("ownership and privileged permission bits require explicit restoration") {
     const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "metadata-test";
     std::filesystem::remove_all(root);
@@ -92,5 +93,6 @@ TEST_CASE("ownership and privileged permission bits require explicit restoration
     REQUIRE_FALSE(cpcp::application::restore_snapshot(repository, password(), 3, strict));
     std::filesystem::remove_all(root);
 }
+#endif
 
 }

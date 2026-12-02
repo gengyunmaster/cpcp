@@ -235,11 +235,9 @@ if(BUILD_TESTING)
 
     include(Catch)
     catch_discover_tests(cpcp_unit_tests)
-    if(NOT WIN32)
-        catch_discover_tests(cpcp_storage_tests)
-        catch_discover_tests(cpcp_recovery_tests)
-        catch_discover_tests(cpcp_backup_tests)
-    endif()
+    catch_discover_tests(cpcp_storage_tests)
+    catch_discover_tests(cpcp_recovery_tests)
+    catch_discover_tests(cpcp_backup_tests)
     catch_discover_tests(cpcp_spool_tests)
     catch_discover_tests(cpcp_native_file_tests)
     catch_discover_tests(cpcp_simulation_tests)
@@ -252,9 +250,8 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/cli_contract.cmake
     )
 
-    if(NOT WIN32)
-        add_test(
-            NAME restore_cli
+    add_test(
+        NAME restore_cli
         COMMAND ${CMAKE_COMMAND}
             -DCPCP_EXECUTABLE=$<TARGET_FILE:cpcp>
             -DCPCP_PROBE_DIR=${CMAKE_CURRENT_BINARY_DIR}
@@ -269,13 +266,15 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/backup_cli.cmake
     )
 
-    add_test(
-        NAME partial_cli
-        COMMAND ${CMAKE_COMMAND}
-            -DCPCP_EXECUTABLE=$<TARGET_FILE:cpcp>
-            -DCPCP_PROBE_DIR=${CMAKE_CURRENT_BINARY_DIR}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/partial_cli.cmake
-    )
+    if(NOT WIN32)
+        add_test(
+            NAME partial_cli
+            COMMAND ${CMAKE_COMMAND}
+                -DCPCP_EXECUTABLE=$<TARGET_FILE:cpcp>
+                -DCPCP_PROBE_DIR=${CMAKE_CURRENT_BINARY_DIR}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/partial_cli.cmake
+        )
+    endif()
 
     add_test(
         NAME snapshot_browse_cli
@@ -316,15 +315,12 @@ if(BUILD_TESTING)
             -DCPCP_PROBE_DIR=${CMAKE_CURRENT_BINARY_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/repository_init.cmake
     )
-    endif()
 
-    if(NOT WIN32)
-        add_test(
-            NAME cli_probe_write
-            COMMAND $<TARGET_FILE:cpcp> repo probe ${CMAKE_CURRENT_BINARY_DIR}
-                --write-test --iterations 2 --size 65536 --json
-        )
-    endif()
+    add_test(
+        NAME cli_probe_write
+        COMMAND $<TARGET_FILE:cpcp> repo probe ${CMAKE_CURRENT_BINARY_DIR}
+            --write-test --iterations 2 --size 65536 --json
+    )
 
     if(CPCP_ENABLE_STRESS_TESTS)
         add_executable(cpcp_stress_tests

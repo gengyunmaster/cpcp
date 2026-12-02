@@ -44,6 +44,7 @@ TEST_CASE("native binary files write flush and read exact bytes") {
     REQUIRE(writer.write_all(expected));
     REQUIRE(writer.flush());
     REQUIRE(writer.close());
+    REQUIRE_FALSE(cpcp::platform::requires_content_recall(path).value());
 
     auto reader = BinaryFile::open_read(path).value();
     std::array<std::byte, 4> actual{};

@@ -659,6 +659,25 @@ domain::Result<CheckReport> check_backup(
             }
             continue;
         }
+        const auto recall = platform::requires_content_recall(entry.path());
+        if (!recall) {
+            return std::unexpected(recall.error());
+        }
+        if (*recall) {
+            const auto present = source_index->add(root.uuid, relative, SnapshotPathMetadata{});
+            if (!present) {
+                return std::unexpected(present.error());
+            }
+            const auto emitted = emit(CheckEvent{root.index, relative, "skipped", "offline content requires recall", 0});
+            if (!emitted) {
+                return std::unexpected(emitted.error());
+            }
+            const auto advanced = advance();
+            if (!advanced) {
+                return std::unexpected(advanced.error());
+            }
+            continue;
+        }
 
         const auto previous = snapshot_index->find(root.uuid, relative);
         if (!previous) {

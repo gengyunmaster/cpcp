@@ -272,12 +272,18 @@ domain::Result<UnlockedSlot> unlock_config_slot(
         }
         const auto aad = wrap_aad(config, slot);
         auto plaintext = crypto::open_object(*kek, aad, slot.wrapped_master);
-        if (!plaintext || plaintext->size() != crypto::key_size) {
+        if (!plaintext) {
+            continue;
+        }
+        if (plaintext->size() != crypto::key_size) {
+            crypto::secure_zero(*plaintext);
             continue;
         }
         std::array<std::byte, crypto::key_size> key_bytes{};
         std::ranges::copy(*plaintext, key_bytes.begin());
+        crypto::secure_zero(*plaintext);
         auto master = crypto::SecureKey::from_bytes(key_bytes);
+        crypto::secure_zero(key_bytes);
         if (!master) {
             return std::unexpected(master.error());
         }
@@ -324,7 +330,12 @@ domain::Result<KeySlot> create_key_slot(
     }
     slot.wrapped_master = std::move(wrapped).value();
     auto verify = crypto::open_object(*kek, aad, slot.wrapped_master);
-    if (!verify || !std::ranges::equal(*verify, master_key.bytes())) {
+    if (!verify) {
+        return std::unexpected(Error{ErrorCode::integrity, "new key slot verification failed"});
+    }
+    const auto matches = std::ranges::equal(*verify, master_key.bytes());
+    crypto::secure_zero(*verify);
+    if (!matches) {
         return std::unexpected(Error{ErrorCode::integrity, "new key slot verification failed"});
     }
     return slot;

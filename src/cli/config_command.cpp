@@ -3,6 +3,7 @@
 #include "application/credentials.hpp"
 #include "application/repository_service.hpp"
 #include "cli/errors.hpp"
+#include "platform/lock.hpp"
 #include "repository/config.hpp"
 
 #include <nlohmann/json.hpp>
@@ -114,6 +115,10 @@ int run_export_header_command(
     auto password = application::read_password(options.password_file, !options.json, options.password_fd);
     if (!password) {
         return report_error(password.error());
+    }
+    const auto locks = platform::RepositoryLocks::read(repository);
+    if (!locks) {
+        return report_error(locks.error());
     }
     auto unlocked = repository::load_config(repository, *password);
     if (!unlocked) {

@@ -98,7 +98,9 @@ domain::Result<crypto::Digest> chain_value(
         object.ciphertext.size()
     );
     crypto::Digest chain{};
-    if (crypto_auth_hmacsha256_final(&state, reinterpret_cast<unsigned char*>(chain.data())) != 0) {
+    const auto result = crypto_auth_hmacsha256_final(&state, reinterpret_cast<unsigned char*>(chain.data()));
+    sodium_memzero(&state, sizeof(state));
+    if (result != 0) {
         return std::unexpected(Error{ErrorCode::internal, "journal chain finalization failed"});
     }
     return chain;

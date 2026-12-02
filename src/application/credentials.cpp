@@ -209,7 +209,7 @@ domain::Result<crypto::SecretBytes> read_password(
     if (!allow_prompt) {
         return std::unexpected(Error{
             ErrorCode::usage,
-            "use --password-file in non-interactive mode",
+            "use --password-file or --password-fd in non-interactive mode",
         });
     }
     return read_prompt("Password: ");
@@ -220,6 +220,9 @@ domain::Result<crypto::SecretBytes> read_password_prompt(
     bool allow_prompt,
     std::string_view prompt
 ) {
+    if (std::getenv("CI") != nullptr) {
+        allow_prompt = false;
+    }
     if (password_file) {
         return read_file(*password_file);
     }

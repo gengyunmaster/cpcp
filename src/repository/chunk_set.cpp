@@ -181,6 +181,7 @@ domain::Result<void> merge_runs(
             &digest_state,
             reinterpret_cast<unsigned char*>(digest->data())
         );
+        sodium_memzero(&digest_state, sizeof(digest_state));
     }
     return {};
 }

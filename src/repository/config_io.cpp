@@ -1,6 +1,7 @@
 #include "repository/config.hpp"
 
 #include "platform/binary_file.hpp"
+#include "platform/lock.hpp"
 
 #include <sodium.h>
 
@@ -239,6 +240,10 @@ domain::Result<void> import_config(
             ErrorCode::permanent_io,
             "target does not contain repository object directories",
         });
+    }
+    const auto locks = platform::RepositoryLocks::maintenance(repository);
+    if (!locks) {
+        return std::unexpected(locks.error());
     }
     if (std::filesystem::exists(repository / "cpcp.config.json")
         || std::filesystem::exists(repository / "cpcp.config.backup.json")) {

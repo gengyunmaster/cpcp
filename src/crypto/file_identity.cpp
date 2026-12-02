@@ -125,6 +125,7 @@ domain::Result<Digest> FileIdentityBuilder::finish() {
 
     Digest digest;
     crypto_auth_hmacsha256_final(&state_, reinterpret_cast<unsigned char*>(digest.data()));
+    sodium_memzero(&state_, sizeof(state_));
     finished_ = true;
     return digest;
 }

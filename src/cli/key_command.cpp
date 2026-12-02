@@ -7,8 +7,21 @@
 #include <nlohmann/json.hpp>
 
 #include <iostream>
+#include <span>
+#include <string>
 
 namespace cpcp::cli {
+
+namespace {
+
+struct ZeroizeString {
+    std::string& value;
+    ~ZeroizeString() {
+        crypto::secure_zero(std::as_writable_bytes(std::span(value)));
+    }
+};
+
+}
 
 int run_passwd_command(const KeyCommandOptions& options) {
     auto current = application::read_password(options.password_file, !options.json, options.password_fd);
@@ -95,7 +108,8 @@ int run_key_add_recovery_command(const KeyCommandOptions& options, bool show_key
     if (!added) {
         return report_error(added.error());
     }
-    const auto encoded = domain::hex_encode(added->key.bytes());
+    auto encoded = domain::hex_encode(added->key.bytes());
+    const ZeroizeString cleanup{encoded};
     if (options.json) {
         std::cout << nlohmann::json{
             {"schema", "cpcp.key-add-recovery.v1"},

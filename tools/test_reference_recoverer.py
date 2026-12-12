@@ -15,7 +15,7 @@ class RecovererTest:
         self.cpcp = Path(cpcp).resolve()
         self.script = Path(__file__).parent / "reference-recoverer" / "cpcp_recover.py"
         self.temp = tempfile.TemporaryDirectory(prefix="cpcp-reference-")
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.repo = self.root / "repo"
         self.source = self.root / "source"
         self.password = self.root / "password.txt"

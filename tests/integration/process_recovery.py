@@ -14,7 +14,7 @@ class ProcessRecoveryTest:
     def __init__(self, cpcp):
         self.cpcp = Path(cpcp).resolve()
         self.temp = tempfile.TemporaryDirectory(prefix="cpcp-process-recovery-")
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.repository = self.root / "repo"
         self.source = self.root / "source"
         self.restored = self.root / "restored"

@@ -203,7 +203,6 @@ int run(
     UniqueHandle process{process_info.hProcess};
     UniqueHandle thread{process_info.hThread};
     input_read.close();
-    input_write.close();
     output_write.close();
 
     std::string output;

@@ -231,13 +231,20 @@ int run(
     }
     DWORD exit_code = 1;
     const auto exit_code_read = GetExitCodeProcess(process.value, &exit_code);
+    const auto exit_code_error = exit_code_read ? ERROR_SUCCESS : GetLastError();
+    if (waited == WAIT_OBJECT_0) {
+        Sleep(500);
+    }
     console.close();
     reader.join();
     if (waited != WAIT_OBJECT_0) {
         return fail("cpcp did not exit within the ConPTY timeout");
     }
-    if (!exit_code_read || exit_code != 0) {
-        return fail("cpcp failed inside ConPTY: " + output);
+    if (!exit_code_read) {
+        return fail("GetExitCodeProcess failed with Windows error " + std::to_string(exit_code_error));
+    }
+    if (exit_code != 0) {
+        return fail("cpcp exited with code " + std::to_string(exit_code) + " inside ConPTY: " + output);
     }
     const auto expected = utf8(u8"文档/超对称粒子物理导论9787030812056.pdf");
     if (!output.contains(expected)) {

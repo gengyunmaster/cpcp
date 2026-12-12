@@ -1,5 +1,7 @@
 #include "application/check_service.hpp"
 
+#include "application/progress.hpp"
+
 #include "crypto/file_identity.hpp"
 #include "domain/path.hpp"
 #include "platform/cancellation.hpp"
@@ -10,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <iostream>
 #include <iterator>
 #include <span>
 #include <string>
@@ -294,6 +297,8 @@ domain::Result<CheckReport> check_backup(
     if (!options.path.empty() && !safe_relative(options.path, false)) {
         return std::unexpected(Error{ErrorCode::usage, "check path must remain relative to its root"});
     }
+    ProgressReporter progress(options.progress, std::cerr);
+    progress.set_stage("Verifying manifest");
 
     std::error_code filesystem_error;
     const auto source = std::filesystem::weakly_canonical(options.source, filesystem_error);
@@ -365,6 +370,7 @@ domain::Result<CheckReport> check_backup(
     if (!verified) {
         return std::unexpected(verified.error());
     }
+    progress.set_stage("Checking sources");
     auto id_key = crypto::derive_key(unlocked->master_key, crypto::KeyPurpose::content_id);
     if (!id_key) {
         return std::unexpected(id_key.error());
@@ -684,6 +690,7 @@ domain::Result<CheckReport> check_backup(
             if (!emitted) {
                 return std::unexpected(emitted.error());
             }
+            progress.advance(1, 0);
             const auto advanced = advance();
             if (!advanced) {
                 return std::unexpected(advanced.error());
@@ -771,6 +778,7 @@ domain::Result<CheckReport> check_backup(
                 if (!chunk_id) {
                     return std::unexpected(chunk_id.error());
                 }
+                progress.advance(0, *count);
                 const crypto::ChunkDescriptor descriptor{
                     *chunk_id,
                     static_cast<std::uint32_t>(*count),
@@ -810,6 +818,7 @@ domain::Result<CheckReport> check_backup(
         if (!emitted) {
             return std::unexpected(emitted.error());
         }
+        progress.advance(1, 0);
         const auto advanced = advance();
         if (!advanced) {
             return std::unexpected(advanced.error());
@@ -891,6 +900,7 @@ domain::Result<CheckReport> check_backup(
             }
         }
     }
+    progress.complete();
     return report;
 }
 

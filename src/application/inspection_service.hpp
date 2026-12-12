@@ -58,6 +58,7 @@ struct RestoreOptions {
     bool sanitize_names = false;
     bool dry_run = false;
     std::filesystem::path name_map;
+    bool progress = false;
 };
 
 struct RestoreReport {
@@ -73,6 +74,7 @@ struct VerifyOptions {
     bool deep = false;
     bool repo_read_only = false;
     bool refresh_validation_cache = false;
+    bool progress = false;
 };
 
 struct VerifyReport {

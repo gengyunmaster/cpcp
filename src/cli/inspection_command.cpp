@@ -231,6 +231,7 @@ int run_restore_command(
         return report_error(request.error());
     }
     restore.repo_read_only = options.repo_read_only;
+    restore.progress = options.progress;
     restore.latest_complete = request->latest_complete;
     auto report = application::restore_snapshot(
         options.repository,
@@ -282,7 +283,7 @@ int run_verify_command(
     auto report = application::verify_repository(
         options.repository,
         *password,
-        application::VerifyOptions{deep, options.repo_read_only, refresh_validation_cache}
+        application::VerifyOptions{deep, options.repo_read_only, refresh_validation_cache, options.progress}
     );
     if (!report) {
         return report_error(report.error());

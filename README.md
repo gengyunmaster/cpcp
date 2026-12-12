@@ -12,6 +12,7 @@ The current implementation provides authenticated repository configuration, encr
 - Fixed-size XChaCha20-Poly1305 chunks with read-back and content-ID validation
 - Versioned zstd chunk envelopes and authenticated compressed snapshot batches
 - Bounded `--jobs` compression workers with single-owner repository and journal state
+- Throttled TTY progress on stderr with stage, files, bytes, and throughput; disabled by `--quiet`, CI, redirection, and structured output
 - Symbolic-link capture and restore, recorded ownership, and explicit privileged-bit controls
 - Second-level file identities and streaming continuation records
 - Encrypted snapshot streams, authenticated summaries, and bounded external chunk-set commitments

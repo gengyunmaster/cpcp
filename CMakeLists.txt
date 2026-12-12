@@ -115,6 +115,7 @@ add_library(cpcp_application STATIC
     src/application/inspection_service.cpp
     src/application/key_service.cpp
     src/application/lifecycle_service.cpp
+    src/application/progress.cpp
     src/application/recovery_service.cpp
     src/application/repository_service.cpp
 )
@@ -166,6 +167,7 @@ if(BUILD_TESTING)
         tests/unit/content_id_test.cpp
         tests/unit/file_identity_test.cpp
         tests/unit/path_test.cpp
+        tests/unit/progress_test.cpp
         tests/unit/result_test.cpp
         tests/unit/snapshot_stream_test.cpp
     )

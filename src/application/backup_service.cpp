@@ -1,6 +1,7 @@
 #include "application/backup_service.hpp"
 
 #include "application/inspection_service.hpp"
+#include "application/progress.hpp"
 #include "crypto/file_identity.hpp"
 #include "domain/compression.hpp"
 #include "domain/path.hpp"
@@ -17,6 +18,7 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <iostream>
 #include <regex>
 #include <set>
 #include <string>
@@ -726,6 +728,8 @@ struct Runtime {
     std::vector<CompiledCompressionRule> compression_rules;
     std::map<int, std::vector<domain::ZstdCompressor>> compressors;
     std::size_t jobs = 1;
+    ProgressReporter progress;
+    std::uint64_t progress_bytes = 0;
 };
 
 domain::Result<void> record_policy_skip(
@@ -973,6 +977,8 @@ domain::Result<bool> reuse_parent_file(
     ++runtime.stats.files;
     ++runtime.stats.source_reused_files;
     runtime.stats.logical_bytes += info.size;
+    runtime.progress_bytes += info.size;
+    runtime.progress.update(runtime.stats.files, runtime.progress_bytes);
     return true;
 }
 
@@ -1088,6 +1094,8 @@ domain::Result<void> capture_file(
         batch.chunks.push_back(descriptor);
         active->next_offset += chunk.plaintext_length;
         ++runtime.stats.chunk_references;
+        runtime.progress_bytes += chunk.plaintext_length;
+        runtime.progress.update(runtime.stats.files, runtime.progress_bytes);
         if (chunk.already_present) {
             ++active->deduplicated_chunks;
             ++batch_deduplicated;
@@ -1286,10 +1294,12 @@ domain::Result<void> capture_file(
     runtime.stats.logical_bytes += before.size;
     runtime.stats.new_chunks += active->new_chunks;
     runtime.stats.deduplicated_chunks += active->deduplicated_chunks;
+    runtime.progress.update(runtime.stats.files, runtime.progress_bytes);
     return {};
 }
 
 domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
+    runtime.progress.set_stage("Scanning");
     std::vector<std::uint64_t> restarts(runtime.spec.roots.size(), 0);
     std::map<std::uint32_t, std::filesystem::path> source_paths;
     for (const auto& root : runtime.spec.roots) {
@@ -1355,6 +1365,7 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
         if (!cleaned) {
             return std::unexpected(cleaned.error());
         }
+        runtime.progress.complete();
         return BackupReport{*existing, existing->stats.selection ? existing->stats.selection->policy_skipped_entries : 0, runtime.spec.context.session_uuid, true};
     }
     if (has_committed_record) {
@@ -1958,6 +1969,8 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
     const auto validation = runtime.store.validation_counts();
     runtime.stats.current_validated_objects = validation.current_validated;
     runtime.stats.prior_evidence_objects = validation.prior_evidence;
+    runtime.progress.set_stage("Publishing");
+    runtime.progress.update(runtime.stats.files, runtime.progress_bytes);
     auto summary = runtime.writer.finish(
         runtime.stats,
         runtime.failed == 0 ? "complete" : "partial",
@@ -1981,6 +1994,7 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
     if (!cleaned) {
         return std::unexpected(cleaned.error());
     }
+    runtime.progress.complete();
     return BackupReport{std::move(*summary), runtime.skipped, runtime.spec.context.session_uuid, resumed};
 }
 
@@ -2004,6 +2018,8 @@ domain::Result<BackupReport> plan_backup(
     }
     store->set_read_only_planning(true);
     store->set_revalidate_all(options.revalidate_all);
+    ProgressReporter progress(options.progress, std::cerr);
+    progress.set_stage("Planning");
     repository::SnapshotSummary summary;
     summary.context.repository_uuid = unlocked->config.repository_uuid;
     summary.context.storage_epoch = unlocked->config.storage_epoch;
@@ -2183,6 +2199,7 @@ domain::Result<BackupReport> plan_backup(
                 }
                 ++summary.stats.files;
                 summary.stats.logical_bytes += before->size;
+                progress.update(summary.stats.files, summary.stats.logical_bytes);
             }
             const auto advanced = advance();
             if (!advanced) {
@@ -2197,6 +2214,7 @@ domain::Result<BackupReport> plan_backup(
     const auto validation = store->validation_counts();
     summary.stats.current_validated_objects = validation.current_validated;
     summary.stats.prior_evidence_objects = validation.prior_evidence;
+    progress.complete();
     return BackupReport{std::move(summary), skipped, {}, false};
 }
 
@@ -2210,7 +2228,8 @@ domain::Result<Runtime> make_runtime(
     bool full_source_read,
     std::uint64_t interrupt_after,
     bool interrupt_main,
-    std::size_t jobs
+    std::size_t jobs,
+    bool progress_enabled
 ) {
     auto unlocked = repository::load_config(repository, password);
     if (!unlocked) {
@@ -2343,6 +2362,8 @@ domain::Result<Runtime> make_runtime(
         std::move(*compression_rules),
         std::move(compressors),
         jobs,
+        ProgressReporter{progress_enabled, std::cerr},
+        0,
     };
 }
 
@@ -2472,7 +2493,7 @@ domain::Result<BackupReport> backup_add(
     if (!begun) {
         return std::unexpected(begun.error());
     }
-    auto runtime = make_runtime(repository, password, std::move(spec), std::move(parent), std::move(journal).value(), options.revalidate_all, options.full_source_read, options.interrupt_after_chunks_for_testing, options.interrupt_after_main_for_testing, options.jobs);
+    auto runtime = make_runtime(repository, password, std::move(spec), std::move(parent), std::move(journal).value(), options.revalidate_all, options.full_source_read, options.interrupt_after_chunks_for_testing, options.interrupt_after_main_for_testing, options.jobs, options.progress);
     if (!runtime) {
         return std::unexpected(runtime.error());
     }
@@ -2548,7 +2569,7 @@ domain::Result<BackupReport> backup_resume(
         }
         parent = *found;
     }
-    auto runtime = make_runtime(repository, password, std::move(*spec), std::move(parent), std::move(journal).value(), options.revalidate_all, false, options.interrupt_after_chunks_for_testing, options.interrupt_after_main_for_testing, options.jobs);
+    auto runtime = make_runtime(repository, password, std::move(*spec), std::move(parent), std::move(journal).value(), options.revalidate_all, false, options.interrupt_after_chunks_for_testing, options.interrupt_after_main_for_testing, options.jobs, options.progress);
     if (!runtime) {
         return std::unexpected(runtime.error());
     }

@@ -1,5 +1,7 @@
 #include "application/inspection_service.hpp"
 
+#include "application/progress.hpp"
+
 #include "crypto/file_identity.hpp"
 #include "domain/path.hpp"
 #include "repository/chunk_store.hpp"
@@ -12,6 +14,7 @@
 #include <chrono>
 #include <cctype>
 #include <filesystem>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <optional>
@@ -76,7 +79,8 @@ domain::Result<std::uint64_t> verify_snapshot(
     const crypto::SecureKey& master,
     const repository::SnapshotSummary& summary,
     repository::ChunkStore& store,
-    bool deep
+    bool deep,
+    ProgressReporter* progress = nullptr
 ) {
     auto reader = repository::SnapshotReader::open(repository, config, master, summary);
     if (!reader) {
@@ -179,6 +183,9 @@ domain::Result<std::uint64_t> verify_snapshot(
                     }
                 }
                 ++chunk_count;
+                if (progress) {
+                    progress->advance(0, chunk.plaintext_length);
+                }
             }
             break;
         }
@@ -195,6 +202,9 @@ domain::Result<std::uint64_t> verify_snapshot(
             }
             last_completed = *current;
             ++files;
+            if (progress) {
+                progress->advance(1, 0);
+            }
             logical_bytes += current->size;
             current.reset();
             identity.reset();
@@ -798,6 +808,8 @@ domain::Result<RestoreReport> restore_snapshot(
         return std::unexpected(Error{ErrorCode::usage, "requested root label does not exist"});
     }
 
+    ProgressReporter progress(options.progress, std::cerr);
+    progress.set_stage("Planning");
     auto store = repository::ChunkStore::create(repository, unlocked->config, unlocked->master_key);
     if (!store) {
         return std::unexpected(store.error());
@@ -824,6 +836,7 @@ domain::Result<RestoreReport> restore_snapshot(
     if (!*planned) {
         return std::unexpected(Error{ErrorCode::permanent_io, "one or more requested restore paths were not found"});
     }
+    progress.set_stage("Restoring");
 
     std::error_code filesystem_error;
     if (!options.dry_run) {
@@ -846,6 +859,7 @@ domain::Result<RestoreReport> restore_snapshot(
     std::filesystem::path temporary;
     std::vector<std::pair<DirectoryInfo, std::filesystem::path>> directories;
     std::uint64_t expected_batch = 0;
+    std::uint64_t progress_bytes = 0;
     std::optional<platform::BinaryFile> name_map;
     std::filesystem::path name_map_path = options.name_map.empty()
         ? options.destination / "cpcp-name-map.ndjson"
@@ -982,6 +996,8 @@ domain::Result<RestoreReport> restore_snapshot(
             if (options.dry_run) {
                 static_cast<void>(mapped_path(current->root, current->path));
                 ++report.files;
+                progress_bytes += current->size;
+                progress.update(report.files, progress_bytes);
                 break;
             }
             temporary = options.destination / "tmp"
@@ -1042,6 +1058,8 @@ domain::Result<RestoreReport> restore_snapshot(
                 if (!written) {
                     return std::unexpected(written.error());
                 }
+                progress_bytes += chunk.plaintext_length;
+                progress.update(report.files, progress_bytes);
             }
             break;
         }
@@ -1100,6 +1118,7 @@ domain::Result<RestoreReport> restore_snapshot(
                     return std::unexpected(mapped.error());
                 }
                 ++report.files;
+                progress.update(report.files, progress_bytes);
             }
             current.reset();
             identity.reset();
@@ -1215,6 +1234,7 @@ domain::Result<RestoreReport> restore_snapshot(
             break;
         }
     }
+    progress.set_stage("Finalizing");
     const auto popped = pop_directories(0);
     if (!popped) {
         return std::unexpected(popped.error());
@@ -1233,6 +1253,7 @@ domain::Result<RestoreReport> restore_snapshot(
         }
         name_map.reset();
     }
+    progress.complete();
     return report;
     } catch (const std::exception& error) {
         return std::unexpected(Error{ErrorCode::conflict, error.what()});
@@ -1290,8 +1311,10 @@ domain::Result<VerifyReport> verify_repository(
 
     VerifyReport report;
     report.degraded_redundancy = unlocked->degraded_redundancy;
+    ProgressReporter progress(options.progress, std::cerr);
+    progress.set_stage("Verifying");
     for (const auto& summary : *summaries) {
-        const auto checked = verify_snapshot(repository, unlocked->config, unlocked->master_key, summary, *store, options.deep);
+        const auto checked = verify_snapshot(repository, unlocked->config, unlocked->master_key, summary, *store, options.deep, &progress);
         if (!checked) {
             return std::unexpected(checked.error());
         }
@@ -1316,6 +1339,7 @@ domain::Result<VerifyReport> verify_repository(
             report.cache_updated = true;
         }
     }
+    progress.complete();
     return report;
 }
 

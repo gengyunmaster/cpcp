@@ -9,6 +9,7 @@
 #include "cli/recovery_command.hpp"
 #include "cli/errors.hpp"
 #include "platform/cancellation.hpp"
+#include "platform/console.hpp"
 
 #include <CLI/CLI.hpp>
 
@@ -56,6 +57,11 @@ bool has_explicit_repository(int argc, char** argv) {
         }
     }
     return false;
+}
+
+bool progress_enabled(bool quiet, bool structured_output) {
+    return !quiet && !structured_output && std::getenv("CI") == nullptr
+        && platform::standard_error_is_terminal();
 }
 
 domain::Result<domain::CompressionRule> parse_compression_rule(const std::string& text) {
@@ -253,6 +259,7 @@ int run(int argc, char** argv) {
             ? domain::CompressionMode::automatic
             : domain::CompressionMode::off;
         backup_options.compression.level = compression_level;
+        backup_options.progress = progress_enabled(quiet, config_options.json);
         for (const auto& text : compression_rule_arguments) {
             auto rule = parse_compression_rule(text);
             if (!rule) {
@@ -288,6 +295,10 @@ int run(int argc, char** argv) {
     check->add_flag("--ndjson", check_options.ndjson, "Stream newline-delimited JSON results");
     check->callback([&] {
         check_options.config = config_options;
+        check_options.check.progress = progress_enabled(
+            quiet,
+            config_options.json || check_options.ndjson
+        );
         command_result = run_backup_check_command(check_selector, check_root, check_options);
     });
 
@@ -334,6 +345,7 @@ int run(int argc, char** argv) {
                 return;
             }
         }
+        resume_options.progress = progress_enabled(quiet, session_options.config.json);
         command_result = run_backup_resume_command(resume_session, resume_options, session_options);
     });
 
@@ -452,6 +464,10 @@ int run(int argc, char** argv) {
     restore->add_option("--name-map", restore_options.name_map, "Override the NDJSON name-map path");
     add_inspection_options(restore);
     restore->callback([&] {
+        inspection_options.progress = progress_enabled(
+            quiet,
+            inspection_options.config.json || inspection_options.ndjson
+        );
         if (!root_selector.empty()) {
             if (root_selector.starts_with("label:") && root_selector.size() > 6) {
                 restore_options.root_label = root_selector.substr(6);
@@ -498,6 +514,10 @@ int run(int argc, char** argv) {
     verify->add_flag("--refresh-validation-cache", refresh_validation_cache, "Record deep validation evidence for later backups");
     add_inspection_options(verify);
     verify->callback([&] {
+        inspection_options.progress = progress_enabled(
+            quiet,
+            inspection_options.config.json || inspection_options.ndjson
+        );
         command_result = run_verify_command(inspection_options, deep_verify, refresh_validation_cache);
     });
 

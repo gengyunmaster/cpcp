@@ -23,4 +23,6 @@ private:
     unsigned int previous_code_page_ = 0;
 };
 
+bool standard_error_is_terminal();
+
 }

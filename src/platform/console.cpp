@@ -6,6 +6,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace cpcp::platform {
@@ -72,6 +74,17 @@ void ScopedConsoleOutputCodePage::restore() noexcept {
     std::cerr.flush();
     SetConsoleOutputCP(previous_code_page_);
     previous_code_page_ = 0;
+#endif
+}
+
+bool standard_error_is_terminal() {
+#ifdef _WIN32
+    const auto handle = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD mode = 0;
+    return handle != nullptr && handle != INVALID_HANDLE_VALUE
+        && GetConsoleMode(handle, &mode) != 0;
+#else
+    return isatty(STDERR_FILENO) == 1;
 #endif
 }
 

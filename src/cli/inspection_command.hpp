@@ -13,6 +13,7 @@ struct InspectionCommandOptions {
     ConfigCommandOptions config;
     bool repo_read_only = false;
     bool ndjson = false;
+    bool progress = false;
 };
 
 int run_snapshot_list_command(const InspectionCommandOptions& options);

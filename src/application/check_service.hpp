@@ -20,6 +20,7 @@ struct CheckOptions {
     bool verify_repo = false;
     bool changes_only = false;
     bool repo_read_only = false;
+    bool progress = false;
 };
 
 struct CheckEvent {

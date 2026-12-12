@@ -26,6 +26,7 @@ struct BackupOptions {
     std::uint64_t interrupt_after_chunks_for_testing = 0;
     bool interrupt_after_main_for_testing = false;
     std::size_t jobs = 1;
+    bool progress = false;
 };
 
 struct BackupReport {
@@ -42,6 +43,7 @@ struct ResumeOptions {
     std::uint64_t interrupt_after_chunks_for_testing = 0;
     bool interrupt_after_main_for_testing = false;
     std::size_t jobs = 1;
+    bool progress = false;
 };
 
 struct BackupSessionStatus {

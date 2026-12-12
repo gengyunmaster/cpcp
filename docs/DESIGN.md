@@ -863,6 +863,7 @@ Common behavior:
 - `--json` produces one bounded, valid, versioned JSON result on stdout and never starts an interactive prompt;
 - `--ndjson` emits versioned newline-delimited JSON events for potentially large check, listing, or find results, ending with a final summary record when the operation completes;
 - `--quiet` suppresses nonessential progress, not errors or integrity warnings;
+- when stderr is a TTY, backup/resume, source checks, restoration, and repository verification emit throttled single-line progress with the current stage, processed file count, byte count, and monotonic-clock throughput; `--quiet`, `CI`, JSON, NDJSON, and redirected stderr disable progress automatically, and no source paths are included;
 - scripts can rely on documented exit codes and JSON schema names.
 
 Configuration precedence is:
@@ -1241,6 +1242,7 @@ Run the built executable as a subprocess and assert:
 - no ANSI sequences in redirected output;
 - Unicode paths survive backup, human and NDJSON checks, snapshot browsing, full and selective restoration, and restored-tree checks without normalization or lossy conversion;
 - Windows ConPTY tests verify console UTF-8 output rather than only redirected streams;
+- progress-unit tests cover disabled output, stage and counter formatting, throughput, final-line cleanup, and move ownership; non-TTY CI runs verify that normal command output remains free of progress reports;
 - dry-run operations cause no filesystem mutation, including validation-cache updates;
 - destructive operations and partial-snapshot restores require explicit approval;
 - `latest` resolves to a partial snapshot without fallback, restore refuses it without `--allow-partial`, and `latest-complete` selects complete history explicitly;

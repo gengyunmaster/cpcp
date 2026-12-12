@@ -72,4 +72,40 @@ TEST_CASE("backup dry-run reads sources without changing the repository") {
     std::filesystem::remove_all(root);
 }
 
+TEST_CASE("backup dry-run counts duplicate missing chunks once") {
+    const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "backup-dry-run-duplicate-test";
+    std::filesystem::remove_all(root);
+    const auto repository = root / "repo";
+    const auto source = root / "source";
+    std::filesystem::create_directories(source);
+    const std::string block(1024 * 1024, 'x');
+    {
+        std::ofstream first(source / "first.bin", std::ios::binary);
+        first << block << block << "tail";
+        std::ofstream second(source / "second.bin", std::ios::binary);
+        second << block;
+    }
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+
+    const auto before = repository_state(repository);
+    cpcp::application::BackupOptions options;
+    options.dry_run = true;
+    const auto plan = cpcp::application::backup_add(repository, password(), {source}, options).value();
+    REQUIRE(plan.snapshot.stats.files == 2);
+    REQUIRE(plan.snapshot.stats.logical_bytes == 3 * block.size() + 4);
+    REQUIRE(plan.snapshot.stats.chunk_references == 4);
+    REQUIRE(plan.snapshot.stats.new_chunks == 2);
+    REQUIRE(plan.snapshot.stats.deduplicated_chunks == 2);
+    REQUIRE(repository_state(repository) == before);
+
+    const auto published = cpcp::application::backup_add(repository, password(), {source}, {}).value();
+    REQUIRE(published.snapshot.stats.chunk_references == plan.snapshot.stats.chunk_references);
+    REQUIRE(published.snapshot.stats.new_chunks == plan.snapshot.stats.new_chunks);
+    REQUIRE(published.snapshot.stats.deduplicated_chunks == plan.snapshot.stats.deduplicated_chunks);
+    std::filesystem::remove_all(root);
+}
+
 }

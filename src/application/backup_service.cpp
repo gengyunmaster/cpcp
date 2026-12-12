@@ -17,6 +17,7 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <set>
 #include <string>
 #include <system_error>
 
@@ -1895,6 +1896,7 @@ domain::Result<BackupReport> plan_backup(
     };
     std::uint64_t skipped = 0;
     std::uint64_t failed = 0;
+    std::set<crypto::Digest> planned_new_chunk_ids;
     const auto canonical_repository = std::filesystem::weakly_canonical(repository);
     for (const auto& input : roots) {
         const auto root = std::filesystem::weakly_canonical(input);
@@ -2017,7 +2019,8 @@ domain::Result<BackupReport> plan_backup(
                         return std::unexpected(chunk.error());
                     }
                     ++summary.stats.chunk_references;
-                    if (chunk->already_present) {
+                    if (chunk->already_present
+                        || !planned_new_chunk_ids.insert(chunk->id).second) {
                         ++summary.stats.deduplicated_chunks;
                     } else {
                         ++summary.stats.new_chunks;

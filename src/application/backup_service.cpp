@@ -17,6 +17,7 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <regex>
 #include <set>
 #include <string>
 #include <system_error>
@@ -46,11 +47,56 @@ struct SessionSpec {
     crypto::SnapshotContext context;
     std::vector<RootInfo> roots;
     repository::SelectionPolicy selection;
+    domain::CompressionOptions compression;
+    std::vector<domain::CompressionRule> compression_rules;
     bool allow_partial = false;
     std::string tag;
     bool has_parent = false;
     domain::Uuid parent_uuid{};
 };
+
+struct CompiledCompressionRule {
+    std::regex pattern;
+    domain::CompressionOptions compression;
+};
+
+domain::Result<std::vector<CompiledCompressionRule>> compile_compression_rules(
+    const std::vector<domain::CompressionRule>& rules
+) {
+    const auto valid = domain::validate_compression_rules(rules);
+    if (!valid) {
+        return std::unexpected(valid.error());
+    }
+    std::vector<CompiledCompressionRule> compiled;
+    compiled.reserve(rules.size());
+    try {
+        for (const auto& rule : rules) {
+            compiled.push_back({
+                std::regex(
+                    rule.pattern,
+                    std::regex_constants::ECMAScript | std::regex_constants::optimize
+                ),
+                rule.compression,
+            });
+        }
+    } catch (const std::regex_error&) {
+        return std::unexpected(Error{ErrorCode::usage, "invalid compression rule regular expression"});
+    }
+    return compiled;
+}
+
+domain::CompressionOptions effective_compression(
+    const domain::CompressionOptions& fallback,
+    const std::vector<CompiledCompressionRule>& rules,
+    const std::string& path
+) {
+    for (const auto& rule : rules) {
+        if (std::regex_search(path, rule.pattern)) {
+            return rule.compression;
+        }
+    }
+    return fallback;
+}
 
 struct ActiveFile {
     FileInfo info;
@@ -143,6 +189,44 @@ domain::Result<SessionSpec> parse_session(const json& payload) {
         }
         spec.selection.unsupported = payload.at("unsupported").get<std::string>();
         spec.selection.one_file_system = payload.at("one_file_system").get<bool>();
+        spec.compression.mode = domain::CompressionMode::automatic;
+        spec.compression.level = domain::legacy_compression_level;
+        if (payload.contains("compression")) {
+            const auto& compression = payload.at("compression");
+            const auto mode = compression.at("mode").get<std::string>();
+            if (mode == "auto") {
+                spec.compression.mode = domain::CompressionMode::automatic;
+            } else if (mode == "off") {
+                spec.compression.mode = domain::CompressionMode::off;
+            } else {
+                return std::unexpected(Error{ErrorCode::integrity, "invalid session compression mode"});
+            }
+            spec.compression.level = compression.at("level").get<int>();
+        }
+        const auto valid_compression = domain::validate_compression_options(spec.compression);
+        if (!valid_compression) {
+            return std::unexpected(Error{ErrorCode::integrity, valid_compression.error().message});
+        }
+        if (payload.contains("compression") && payload.at("compression").contains("rules")) {
+            for (const auto& encoded : payload.at("compression").at("rules")) {
+                domain::CompressionRule rule;
+                rule.pattern = encoded.at("pattern").get<std::string>();
+                const auto mode = encoded.at("mode").get<std::string>();
+                if (mode == "auto") {
+                    rule.compression.mode = domain::CompressionMode::automatic;
+                } else if (mode == "off") {
+                    rule.compression.mode = domain::CompressionMode::off;
+                } else {
+                    return std::unexpected(Error{ErrorCode::integrity, "invalid session compression rule mode"});
+                }
+                rule.compression.level = encoded.at("level").get<int>();
+                spec.compression_rules.push_back(std::move(rule));
+            }
+        }
+        const auto valid_rules = domain::validate_compression_rules(spec.compression_rules);
+        if (!valid_rules) {
+            return std::unexpected(Error{ErrorCode::integrity, valid_rules.error().message});
+        }
         if (payload.contains("symlinks")) {
             spec.selection.symlinks = payload.at("symlinks").get<bool>();
         }
@@ -168,6 +252,14 @@ json session_json(const SessionSpec& spec, bool has_parent) {
     for (const auto& root : spec.roots) {
         roots.push_back(root_json(root));
     }
+    auto compression_rules = json::array();
+    for (const auto& rule : spec.compression_rules) {
+        compression_rules.push_back({
+            {"pattern", rule.pattern},
+            {"mode", rule.compression.mode == domain::CompressionMode::automatic ? "auto" : "off"},
+            {"level", rule.compression.level},
+        });
+    }
     return {
         {"context", {
             {"repository", hex(spec.context.repository_uuid)},
@@ -180,6 +272,11 @@ json session_json(const SessionSpec& spec, bool has_parent) {
         {"roots", roots},
         {"unsupported", spec.selection.unsupported},
         {"one_file_system", spec.selection.one_file_system},
+        {"compression", {
+            {"mode", spec.compression.mode == domain::CompressionMode::automatic ? "auto" : "off"},
+            {"level", spec.compression.level},
+            {"rules", std::move(compression_rules)},
+        }},
         {"exclusions", spec.selection.exclusions},
         {"symlinks", spec.selection.symlinks},
         {"allow_partial", spec.allow_partial},
@@ -626,6 +723,8 @@ struct Runtime {
     std::uint64_t chunks_this_invocation = 0;
     std::uint64_t interrupt_after = 0;
     bool interrupt_main = false;
+    std::vector<CompiledCompressionRule> compression_rules;
+    std::map<int, std::vector<domain::ZstdCompressor>> compressors;
     std::size_t jobs = 1;
 };
 
@@ -884,6 +983,14 @@ domain::Result<void> capture_file(
     const std::string& relative,
     std::optional<ActiveFile> active
 ) {
+    const auto compression = effective_compression(
+        runtime.spec.compression,
+        runtime.compression_rules,
+        relative
+    );
+    auto* compression_contexts = compression.mode == domain::CompressionMode::automatic
+        ? &runtime.compressors.at(compression.level)
+        : nullptr;
     auto file = platform::BinaryFile::open_read(native_path);
     if (!file) {
         const auto failed = runtime.writer.append_failure(FailureInfo{root.index, relative, file.error().message});
@@ -1026,8 +1133,19 @@ domain::Result<void> capture_file(
         if (inputs.empty()) {
             break;
         }
-        if (runtime.jobs == 1) {
-            const auto chunk = runtime.store.put(inputs.front());
+        if (compression.mode == domain::CompressionMode::off) {
+            for (const auto& input : inputs) {
+                const auto chunk = runtime.store.put_uncompressed(input);
+                if (!chunk) {
+                    return std::unexpected(chunk.error());
+                }
+                const auto processed = process_chunk(*chunk);
+                if (!processed) {
+                    return std::unexpected(processed.error());
+                }
+            }
+        } else if (runtime.jobs == 1) {
+            const auto chunk = runtime.store.put(inputs.front(), compression_contexts->front());
             if (!chunk) {
                 return std::unexpected(chunk.error());
             }
@@ -1038,9 +1156,11 @@ domain::Result<void> capture_file(
         } else {
             std::vector<std::future<domain::Result<domain::Bytes>>> work;
             work.reserve(inputs.size());
-            for (const auto& input : inputs) {
-                work.push_back(std::async(std::launch::async, [&input] {
-                    return domain::compress_zstd(input);
+            for (std::size_t index = 0; index < inputs.size(); ++index) {
+                auto& input = inputs[index];
+                auto& compressor = (*compression_contexts)[index];
+                work.push_back(std::async(std::launch::async, [&input, &compressor] {
+                    return compressor.compress(input);
                 }));
             }
             for (std::size_t index = 0; index < inputs.size(); ++index) {
@@ -1888,6 +2008,8 @@ domain::Result<BackupReport> plan_backup(
     summary.context.repository_uuid = unlocked->config.repository_uuid;
     summary.context.storage_epoch = unlocked->config.storage_epoch;
     summary.status = "dry-run";
+    summary.compression = options.compression;
+    summary.compression_rules = options.compression_rules;
     summary.selection_policy = repository::SelectionPolicy{
         options.unsupported_fail ? "fail" : "skip",
         !options.cross_file_systems,
@@ -1896,6 +2018,27 @@ domain::Result<BackupReport> plan_backup(
     };
     std::uint64_t skipped = 0;
     std::uint64_t failed = 0;
+    auto compression_rules = compile_compression_rules(options.compression_rules);
+    if (!compression_rules) {
+        return std::unexpected(compression_rules.error());
+    }
+    std::set<int> compression_levels;
+    if (options.compression.mode == domain::CompressionMode::automatic) {
+        compression_levels.insert(options.compression.level);
+    }
+    for (const auto& rule : options.compression_rules) {
+        if (rule.compression.mode == domain::CompressionMode::automatic) {
+            compression_levels.insert(rule.compression.level);
+        }
+    }
+    std::map<int, domain::ZstdCompressor> compressors;
+    for (const int level : compression_levels) {
+        auto compressor = domain::ZstdCompressor::create(level);
+        if (!compressor) {
+            return std::unexpected(compressor.error());
+        }
+        compressors.emplace(level, std::move(*compressor));
+    }
     std::set<crypto::Digest> planned_new_chunk_ids;
     const auto canonical_repository = std::filesystem::weakly_canonical(repository);
     for (const auto& input : roots) {
@@ -2005,6 +2148,11 @@ domain::Result<BackupReport> plan_backup(
                     }
                     continue;
                 }
+                const auto compression = effective_compression(
+                    options.compression,
+                    *compression_rules,
+                    relative
+                );
                 std::vector<std::byte> buffer(unlocked->config.chunk_size);
                 while (true) {
                     const auto count = read_chunk(*file, buffer);
@@ -2014,7 +2162,10 @@ domain::Result<BackupReport> plan_backup(
                     if (*count == 0) {
                         break;
                     }
-                    const auto chunk = store->put(std::span(buffer).first(*count));
+                    const auto input = std::span(buffer).first(*count);
+                    const auto chunk = compression.mode == domain::CompressionMode::off
+                        ? store->put_uncompressed(input)
+                        : store->put(input, compressors.at(compression.level));
                     if (!chunk) {
                         return std::unexpected(chunk.error());
                     }
@@ -2090,10 +2241,40 @@ domain::Result<Runtime> make_runtime(
         spec.context.session_uuid,
         parent,
         spec.selection,
+        spec.compression,
+        spec.compression_rules,
         spec.tag
     );
     if (!writer) {
         return std::unexpected(writer.error());
+    }
+    if (jobs == 0 || jobs > 8) {
+        return std::unexpected(Error{ErrorCode::usage, "compression workers must be between 1 and 8"});
+    }
+    auto compression_rules = compile_compression_rules(spec.compression_rules);
+    if (!compression_rules) {
+        return std::unexpected(compression_rules.error());
+    }
+    std::set<int> compression_levels;
+    if (spec.compression.mode == domain::CompressionMode::automatic) {
+        compression_levels.insert(spec.compression.level);
+    }
+    for (const auto& rule : spec.compression_rules) {
+        if (rule.compression.mode == domain::CompressionMode::automatic) {
+            compression_levels.insert(rule.compression.level);
+        }
+    }
+    std::map<int, std::vector<domain::ZstdCompressor>> compressors;
+    for (const int level : compression_levels) {
+        auto& contexts = compressors[level];
+        contexts.reserve(jobs);
+        for (std::size_t index = 0; index < jobs; ++index) {
+            auto compressor = domain::ZstdCompressor::create(level);
+            if (!compressor) {
+                return std::unexpected(compressor.error());
+            }
+            contexts.push_back(std::move(*compressor));
+        }
     }
     const auto temporary = std::filesystem::temp_directory_path() / ("cpcp-session-" + hex(spec.context.session_uuid));
     std::filesystem::remove_all(temporary);
@@ -2159,6 +2340,8 @@ domain::Result<Runtime> make_runtime(
         0,
         interrupt_after,
         interrupt_main,
+        std::move(*compression_rules),
+        std::move(compressors),
         jobs,
     };
 }
@@ -2187,6 +2370,14 @@ domain::Result<BackupReport> backup_add(
     }
     if (options.no_parent && options.base_generation) {
         return std::unexpected(Error{ErrorCode::usage, "--base and --no-parent are mutually exclusive"});
+    }
+    const auto valid_compression = domain::validate_compression_options(options.compression);
+    if (!valid_compression) {
+        return std::unexpected(valid_compression.error());
+    }
+    const auto valid_rules = domain::validate_compression_rules(options.compression_rules);
+    if (!valid_rules) {
+        return std::unexpected(valid_rules.error());
     }
     if (options.dry_run) {
         return plan_backup(repository, password, roots, options);
@@ -2228,6 +2419,8 @@ domain::Result<BackupReport> backup_add(
         options.exclude_patterns,
         true,
     };
+    spec.compression = options.compression;
+    spec.compression_rules = options.compression_rules;
     spec.allow_partial = options.allow_partial;
     spec.tag = options.tag;
     spec.has_parent = parent.has_value();

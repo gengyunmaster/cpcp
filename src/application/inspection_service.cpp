@@ -302,7 +302,9 @@ domain::Result<std::uint64_t> verify_snapshot(
                 || header->selection_policy.unsupported != summary.selection_policy.unsupported
                 || header->selection_policy.one_file_system != summary.selection_policy.one_file_system
                 || header->selection_policy.exclusions != summary.selection_policy.exclusions
-                || header->selection_policy.symlinks != summary.selection_policy.symlinks) {
+                || header->selection_policy.symlinks != summary.selection_policy.symlinks
+                || header->compression != summary.compression
+                || header->compression_rules != summary.compression_rules) {
                 return std::unexpected(Error{ErrorCode::integrity, "snapshot header semantics mismatch"});
             }
             header_seen = true;

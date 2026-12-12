@@ -353,14 +353,32 @@ domain::Result<crypto::Bytes> ChunkStore::get(const ChunkMetadata& chunk) {
     return read_and_validate(chunk_path(chunk.id), chunk);
 }
 
-domain::Result<ChunkMetadata> ChunkStore::put(std::span<const std::byte> plaintext) {
-    auto compressed = domain::compress_zstd(plaintext);
+domain::Result<ChunkMetadata> ChunkStore::put(
+    std::span<const std::byte> plaintext,
+    int compression_level
+) {
+    auto compressor = domain::ZstdCompressor::create(compression_level);
+    if (!compressor) {
+        return std::unexpected(compressor.error());
+    }
+    return put(plaintext, *compressor);
+}
+
+domain::Result<ChunkMetadata> ChunkStore::put(
+    std::span<const std::byte> plaintext,
+    domain::ZstdCompressor& compressor
+) {
+    auto compressed = compressor.compress(plaintext);
     if (!compressed) {
         return std::unexpected(compressed.error());
     }
     if (compressed->size() < plaintext.size()) {
         return put_encoded(plaintext, *compressed, 1);
     }
+    return put_encoded(plaintext, plaintext, 0);
+}
+
+domain::Result<ChunkMetadata> ChunkStore::put_uncompressed(std::span<const std::byte> plaintext) {
     return put_encoded(plaintext, plaintext, 0);
 }
 

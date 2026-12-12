@@ -42,6 +42,10 @@ endif()
 if(NOT first_output MATCHES "\"deduplicated_chunks\": \"1\"")
     message(FATAL_ERROR "First backup deduplication count is wrong: ${first_output}")
 endif()
+if(NOT first_output MATCHES "\"mode\": \"auto\""
+    OR NOT first_output MATCHES "\"level\": 22")
+    message(FATAL_ERROR "Default compression policy is wrong: ${first_output}")
+endif()
 
 execute_process(
     COMMAND "${CPCP_EXECUTABLE}" backup add "${source}"
@@ -61,6 +65,68 @@ if(NOT second_output MATCHES "\"new_chunks\": \"0\"")
 endif()
 if(NOT second_output MATCHES "\"deduplicated_chunks\": \"3\"")
     message(FATAL_ERROR "Second backup deduplication count is wrong: ${second_output}")
+endif()
+
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" backup add "${source}"
+        --repo "${repo}" --password-file "${password}" --compression=off --json
+    RESULT_VARIABLE disabled_result
+    OUTPUT_VARIABLE disabled_output
+    ERROR_VARIABLE disabled_error
+)
+if(NOT disabled_result EQUAL 0)
+    message(FATAL_ERROR "Disabled compression failed ${disabled_result}: ${disabled_error}")
+endif()
+if(NOT disabled_output MATCHES "\"mode\": \"off\""
+    OR NOT disabled_output MATCHES "\"level\": null")
+    message(FATAL_ERROR "Disabled compression report is invalid: ${disabled_output}")
+endif()
+
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" backup add "${source}"
+        --repo "${repo}" --password-file "${password}" --json
+        --compression=auto --compression-level 3
+        --compression-rule "\\.txt$=22"
+        --compression-rule "\\.(zip|rar|7z|mp4)$|\\.tar\\.gz$=off"
+    RESULT_VARIABLE rules_result
+    OUTPUT_VARIABLE rules_output
+    ERROR_VARIABLE rules_error
+)
+if(NOT rules_result EQUAL 0)
+    message(FATAL_ERROR "Compression rules failed ${rules_result}: ${rules_error}")
+endif()
+if(NOT rules_output MATCHES "\"level\": 3"
+    OR NOT rules_output MATCHES "\"pattern\":")
+    message(FATAL_ERROR "Compression rule report is invalid: ${rules_output}")
+endif()
+
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" backup add "${source}"
+        --repo "${repo}" --password-file "${password}"
+        --compression=off --compression-level 3
+    RESULT_VARIABLE conflicting_result
+    ERROR_VARIABLE conflicting_error
+)
+if(NOT conflicting_result EQUAL 2)
+    message(FATAL_ERROR "Disabled compression accepted an explicit level: ${conflicting_error}")
+endif()
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" backup add "${source}"
+        --repo "${repo}" --password-file "${password}" --compression-rule "[=off"
+    RESULT_VARIABLE invalid_rule_result
+    ERROR_VARIABLE invalid_rule_error
+)
+if(NOT invalid_rule_result EQUAL 2)
+    message(FATAL_ERROR "Invalid compression regex was accepted: ${invalid_rule_error}")
+endif()
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" backup add "${source}"
+        --repo "${repo}" --password-file "${password}" --compression-level 23
+    RESULT_VARIABLE invalid_level_result
+    ERROR_VARIABLE invalid_level_error
+)
+if(NOT invalid_level_result EQUAL 2)
+    message(FATAL_ERROR "Invalid compression level was accepted: ${invalid_level_error}")
 endif()
 
 file(REMOVE_RECURSE "${root}")

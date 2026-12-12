@@ -7,6 +7,7 @@
 
 #include <charconv>
 #include <iostream>
+#include <utility>
 
 namespace cpcp::cli {
 
@@ -32,6 +33,25 @@ domain::Result<application::SnapshotRequest> parse_snapshot_request(const std::s
     }
     request.generation = generation;
     return request;
+}
+
+nlohmann::json compression_json(const repository::SnapshotSummary& summary) {
+    const bool automatic = summary.compression.mode == domain::CompressionMode::automatic;
+    auto document = nlohmann::json{
+        {"mode", automatic ? "auto" : "off"},
+        {"level", automatic ? nlohmann::json(summary.compression.level) : nlohmann::json(nullptr)},
+    };
+    auto rules = nlohmann::json::array();
+    for (const auto& rule : summary.compression_rules) {
+        const bool rule_automatic = rule.compression.mode == domain::CompressionMode::automatic;
+        rules.push_back({
+            {"pattern", rule.pattern},
+            {"mode", rule_automatic ? "auto" : "off"},
+            {"level", rule_automatic ? nlohmann::json(rule.compression.level) : nlohmann::json(nullptr)},
+        });
+    }
+    document["rules"] = std::move(rules);
+    return document;
 }
 
 nlohmann::json event_json(const application::CheckEvent& event) {
@@ -75,6 +95,7 @@ int run_backup_add_command(
             {"snapshot_uuid", domain::hex_encode(snapshot.context.snapshot_uuid)},
             {"lineage_uuid", domain::hex_encode(snapshot.context.lineage_uuid)},
             {"status", snapshot.status},
+            {"compression", compression_json(snapshot)},
             {"tag", snapshot.tag.empty() ? nlohmann::json(nullptr) : nlohmann::json(snapshot.tag)},
             {"stats", {
                 {"files", std::to_string(snapshot.stats.files)},
@@ -314,6 +335,7 @@ int run_backup_resume_command(
             {"generation", std::to_string(report->snapshot.context.generation)},
             {"snapshot_uuid", domain::hex_encode(report->snapshot.context.snapshot_uuid)},
             {"status", report->snapshot.status},
+            {"compression", compression_json(report->snapshot)},
             {"resumed", report->resumed},
             {"stats", {
                 {"files", std::to_string(report->snapshot.stats.files)},

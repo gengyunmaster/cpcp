@@ -37,7 +37,9 @@ TEST_CASE("files larger than 4 GiB preserve offsets and content") {
     config.kdf = {8192, 1};
     config.chunk_size = 64 * 1024 * 1024;
     REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
-    const auto snapshot = cpcp::application::backup_add(repository, password(), {source}, {}).value().snapshot;
+    cpcp::application::BackupOptions backup_options;
+    backup_options.compression.level = 1;
+    const auto snapshot = cpcp::application::backup_add(repository, password(), {source}, backup_options).value().snapshot;
     REQUIRE(snapshot.stats.files == 1);
     REQUIRE(snapshot.stats.logical_bytes == file_size);
     REQUIRE(snapshot.stats.chunk_references == 65);

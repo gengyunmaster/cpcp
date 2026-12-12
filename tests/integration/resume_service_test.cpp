@@ -72,6 +72,7 @@ TEST_CASE("resume continues from an authenticated chunk checkpoint") {
     write_pattern(source / "large.bin", 80 * 1024 * 1024);
 
     cpcp::application::BackupOptions interrupted_options;
+    interrupted_options.compression.level = cpcp::domain::legacy_compression_level;
     interrupted_options.interrupt_after_chunks_for_testing = 70;
     const auto interrupted = cpcp::application::backup_add(
         repository,
@@ -126,6 +127,7 @@ TEST_CASE("resume finalizes an existing main snapshot without duplication") {
     write_pattern(source / "file.bin", 2 * 1024 * 1024);
 
     cpcp::application::BackupOptions options;
+    options.compression.level = cpcp::domain::legacy_compression_level;
     options.interrupt_after_main_for_testing = true;
     const auto interrupted = cpcp::application::backup_add(repository, password(), {source}, options);
     REQUIRE_FALSE(interrupted);
@@ -161,6 +163,7 @@ TEST_CASE("resume repairs a torn tail and restart-files rereads changed sources"
     initialize(repository);
     write_pattern(source / "file.bin", 2 * 1024 * 1024);
     cpcp::application::BackupOptions options;
+    options.compression.level = cpcp::domain::legacy_compression_level;
     options.interrupt_after_chunks_for_testing = 1;
     REQUIRE_FALSE(cpcp::application::backup_add(repository, password(), {source}, options));
     const auto sessions = cpcp::application::backup_status(repository, password()).value();
@@ -202,6 +205,7 @@ TEST_CASE("resume remaps roots explicitly and discard removes only session state
     write_pattern(source / "large.bin", 80 * 1024 * 1024);
 
     cpcp::application::BackupOptions interrupted_options;
+    interrupted_options.compression.level = cpcp::domain::legacy_compression_level;
     interrupted_options.interrupt_after_chunks_for_testing = 70;
     REQUIRE_FALSE(cpcp::application::backup_add(repository, password(), {source}, interrupted_options));
     const auto sessions = cpcp::application::backup_status(repository, password()).value();
@@ -226,6 +230,7 @@ TEST_CASE("resume remaps roots explicitly and discard removes only session state
     REQUIRE(completed.snapshot.stats.files == 1);
 
     cpcp::application::BackupOptions second_interruption;
+    second_interruption.compression.level = cpcp::domain::legacy_compression_level;
     second_interruption.interrupt_after_chunks_for_testing = 70;
     const auto other_source = fixture.path() / "other-source";
     write_pattern(other_source / "large.bin", 80 * 1024 * 1024);

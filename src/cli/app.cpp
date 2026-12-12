@@ -19,6 +19,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace cpcp::cli {
 
@@ -55,6 +56,37 @@ bool has_explicit_repository(int argc, char** argv) {
         }
     }
     return false;
+}
+
+domain::Result<domain::CompressionRule> parse_compression_rule(const std::string& text) {
+    const auto separator = text.rfind('=');
+    if (separator == std::string::npos || separator == 0 || separator + 1 == text.size()) {
+        return std::unexpected(domain::Error{
+            domain::ErrorCode::usage,
+            "compression rules must use <regex>=<level|off>",
+        });
+    }
+    domain::CompressionRule rule;
+    rule.pattern = text.substr(0, separator);
+    const auto action = std::string_view(text).substr(separator + 1);
+    if (action == "off") {
+        rule.compression.mode = domain::CompressionMode::off;
+        return rule;
+    }
+    int level = 0;
+    const auto parsed = std::from_chars(action.data(), action.data() + action.size(), level);
+    if (parsed.ec != std::errc{} || parsed.ptr != action.data() + action.size()) {
+        return std::unexpected(domain::Error{
+            domain::ErrorCode::usage,
+            "compression rule action must be off or a compression level",
+        });
+    }
+    rule.compression.level = level;
+    const auto valid = domain::validate_compression_options(rule.compression);
+    if (!valid) {
+        return std::unexpected(valid.error());
+    }
+    return rule;
 }
 
 }
@@ -171,6 +203,9 @@ int run(int argc, char** argv) {
     std::filesystem::path backup_repository = default_repository;
     application::BackupOptions backup_options;
     std::string unsupported_policy = "skip";
+    std::string compression_policy = "auto";
+    int compression_level = domain::default_compression_level;
+    std::vector<std::string> compression_rule_arguments;
     add->add_option("paths", backup_roots, "Source root directories")->required()->expected(-1);
     add->add_option("--repo", backup_repository)->default_str(backup_repository.string());
     add->add_flag("--revalidate-all", backup_options.revalidate_all, "Revalidate every referenced chunk");
@@ -180,6 +215,21 @@ int run(int argc, char** argv) {
     add->add_option("--base", backup_options.base_generation, "Use an explicit base snapshot generation");
     add->add_flag("--allow-partial", backup_options.allow_partial, "Publish a partial snapshot when required entries fail");
     add->add_flag("--dry-run", backup_options.dry_run, "Read sources and plan changes without repository writes");
+    add->add_option("--compression", compression_policy, "Content compression policy: auto or off")
+        ->default_val(compression_policy)
+        ->check(CLI::IsMember({"auto", "off"}));
+    auto* compression_level_option = add->add_option(
+        "--compression-level",
+        compression_level,
+        "Zstd content-compression level"
+    );
+    compression_level_option->default_val(compression_level)
+        ->check(CLI::Range(1, domain::max_compression_level()));
+    add->add_option(
+        "--compression-rule",
+        compression_rule_arguments,
+        "Apply <regex>=<level|off> to root-relative paths; first match wins"
+    )->expected(-1);
     add->add_option("--tag", backup_options.tag, "Attach an authenticated snapshot tag");
     add->add_option("--unsupported", unsupported_policy, "Policy for unsupported entries: skip or fail")
         ->default_val(unsupported_policy)
@@ -191,7 +241,26 @@ int run(int argc, char** argv) {
         ->check(CLI::Range(1, 8));
     add_password_options(add);
     add->callback([&] {
+        if (compression_policy == "off" && compression_level_option->count() != 0) {
+            command_result = report_error(domain::Error{
+                domain::ErrorCode::usage,
+                "--compression-level cannot be used with --compression=off",
+            });
+            return;
+        }
         backup_options.unsupported_fail = unsupported_policy == "fail";
+        backup_options.compression.mode = compression_policy == "auto"
+            ? domain::CompressionMode::automatic
+            : domain::CompressionMode::off;
+        backup_options.compression.level = compression_level;
+        for (const auto& text : compression_rule_arguments) {
+            auto rule = parse_compression_rule(text);
+            if (!rule) {
+                command_result = report_error(rule.error());
+                return;
+            }
+            backup_options.compression_rules.push_back(std::move(*rule));
+        }
         command_result = run_backup_add_command(
             backup_roots,
             BackupCommandOptions{backup_repository, backup_options, config_options}

@@ -9,6 +9,7 @@
 
 #include <charconv>
 #include <iostream>
+#include <utility>
 
 namespace cpcp::cli {
 
@@ -47,12 +48,28 @@ nlohmann::json summary_json(const repository::SnapshotSummary& summary) {
             {"path", root.path},
         });
     }
+    auto compression_rules = nlohmann::json::array();
+    for (const auto& rule : summary.compression_rules) {
+        const bool automatic = rule.compression.mode == domain::CompressionMode::automatic;
+        compression_rules.push_back({
+            {"pattern", rule.pattern},
+            {"mode", automatic ? "auto" : "off"},
+            {"level", automatic ? nlohmann::json(rule.compression.level) : nlohmann::json(nullptr)},
+        });
+    }
     return {
         {"generation", std::to_string(summary.context.generation)},
         {"snapshot_uuid", domain::hex_encode(summary.context.snapshot_uuid)},
         {"lineage_uuid", domain::hex_encode(summary.context.lineage_uuid)},
         {"status", summary.status},
         {"tag", summary.tag.empty() ? nlohmann::json(nullptr) : nlohmann::json(summary.tag)},
+        {"compression", {
+            {"mode", summary.compression.mode == domain::CompressionMode::automatic ? "auto" : "off"},
+            {"level", summary.compression.mode == domain::CompressionMode::automatic
+                ? nlohmann::json(summary.compression.level)
+                : nlohmann::json(nullptr)},
+            {"rules", std::move(compression_rules)},
+        }},
         {"selection_policy", {
             {"unsupported", summary.selection_policy.unsupported},
             {"one_file_system", summary.selection_policy.one_file_system},

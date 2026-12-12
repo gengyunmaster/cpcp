@@ -1,6 +1,7 @@
 #pragma once
 
 #include "crypto/secret.hpp"
+#include "domain/compression.hpp"
 #include "repository/snapshot.hpp"
 
 #include <filesystem>
@@ -12,6 +13,8 @@ namespace cpcp::application {
 struct BackupOptions {
     bool revalidate_all = false;
     bool full_source_read = false;
+    domain::CompressionOptions compression;
+    std::vector<domain::CompressionRule> compression_rules;
     bool cross_file_systems = false;
     bool no_parent = false;
     std::optional<std::uint64_t> base_generation;

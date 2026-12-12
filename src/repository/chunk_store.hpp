@@ -2,6 +2,7 @@
 
 #include "crypto/content_id.hpp"
 #include "crypto/keys.hpp"
+#include "domain/compression.hpp"
 #include "domain/result.hpp"
 #include "repository/config.hpp"
 #include "repository/validation_cache.hpp"
@@ -36,7 +37,15 @@ public:
         const crypto::SecureKey& master_key
     );
 
-    domain::Result<ChunkMetadata> put(std::span<const std::byte> plaintext);
+    domain::Result<ChunkMetadata> put(
+        std::span<const std::byte> plaintext,
+        int compression_level = domain::default_compression_level
+    );
+    domain::Result<ChunkMetadata> put(
+        std::span<const std::byte> plaintext,
+        domain::ZstdCompressor& compressor
+    );
+    domain::Result<ChunkMetadata> put_uncompressed(std::span<const std::byte> plaintext);
     domain::Result<ChunkMetadata> put_encoded(
         std::span<const std::byte> plaintext,
         std::span<const std::byte> encoded,

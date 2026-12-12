@@ -1,6 +1,7 @@
 #pragma once
 
 #include "repository/config.hpp"
+#include "domain/compression.hpp"
 #include "storage/session_spool.hpp"
 
 #include <cstdint>
@@ -116,6 +117,8 @@ struct SnapshotSummary {
     bool has_parent = false;
     std::string status = "complete";
     SelectionPolicy selection_policy;
+    domain::CompressionOptions compression;
+    std::vector<domain::CompressionRule> compression_rules;
     std::string tag;
     std::int64_t created_seconds = 0;
     std::uint32_t created_nanoseconds = 0;
@@ -163,6 +166,8 @@ public:
         domain::Uuid session_uuid,
         std::optional<SnapshotSummary> parent = std::nullopt,
         SelectionPolicy selection_policy = {},
+        domain::CompressionOptions compression = {},
+        std::vector<domain::CompressionRule> compression_rules = {},
         std::string tag = {}
     );
 
@@ -247,6 +252,8 @@ struct SnapshotHeaderInfo {
     std::uint32_t created_nanoseconds = 0;
     std::string tool_version;
     SelectionPolicy selection_policy;
+    domain::CompressionOptions compression;
+    std::vector<domain::CompressionRule> compression_rules;
     std::string tag;
     bool has_parent = false;
     domain::Uuid parent_uuid{};

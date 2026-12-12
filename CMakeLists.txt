@@ -162,6 +162,7 @@ if(BUILD_TESTING)
     add_executable(cpcp_unit_tests
         tests/unit/aead_test.cpp
         tests/unit/cancellation_test.cpp
+        tests/unit/compression_test.cpp
         tests/unit/content_id_test.cpp
         tests/unit/file_identity_test.cpp
         tests/unit/path_test.cpp
@@ -201,6 +202,7 @@ if(BUILD_TESTING)
         tests/integration/backup_service_test.cpp
         tests/integration/browse_service_test.cpp
         tests/integration/check_service_test.cpp
+        tests/integration/compression_test.cpp
         tests/integration/diff_service_test.cpp
         tests/integration/dry_run_test.cpp
         tests/integration/exclusion_test.cpp

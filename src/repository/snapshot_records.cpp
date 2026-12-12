@@ -74,6 +74,53 @@ std::array<std::byte, N> require_hex(const json& object, std::string_view key) {
     return *decoded;
 }
 
+domain::CompressionOptions parse_compression(const json& object) {
+    domain::CompressionOptions compression;
+    const auto mode = require_string(object, "mode");
+    if (mode == "off") {
+        compression.mode = domain::CompressionMode::off;
+        if (!object.at("level").is_null()) {
+            throw std::invalid_argument("disabled compression must have a null level");
+        }
+    } else if (mode == "auto") {
+        compression.mode = domain::CompressionMode::automatic;
+        const auto level = require_uint<std::uint32_t>(object, "level");
+        if (level > static_cast<std::uint32_t>(domain::max_compression_level())) {
+            throw std::invalid_argument("compression level is out of range");
+        }
+        compression.level = static_cast<int>(level);
+    } else {
+        throw std::invalid_argument("invalid compression mode");
+    }
+    const auto valid = domain::validate_compression_options(compression);
+    if (!valid) {
+        throw std::invalid_argument(valid.error().message);
+    }
+    return compression;
+}
+
+std::vector<domain::CompressionRule> parse_compression_rules(const json& object) {
+    std::vector<domain::CompressionRule> rules;
+    if (!object.contains("rules")) {
+        return rules;
+    }
+    const auto& encoded = object.at("rules");
+    if (!encoded.is_array() || encoded.size() > domain::max_compression_rules) {
+        throw std::invalid_argument("invalid compression rule count");
+    }
+    for (const auto& item : encoded) {
+        domain::CompressionRule rule;
+        rule.pattern = require_string(item, "pattern");
+        rule.compression = parse_compression(item);
+        rules.push_back(std::move(rule));
+    }
+    const auto valid = domain::validate_compression_rules(rules);
+    if (!valid) {
+        throw std::invalid_argument(valid.error().message);
+    }
+    return rules;
+}
+
 SnapshotStats parse_stats(const json& object) {
     SnapshotStats stats;
     stats.files = require_uint_string(object, "files");
@@ -152,6 +199,11 @@ domain::Result<SnapshotHeaderInfo> parse_snapshot_header(
                 && header.selection_policy.unsupported != "fail") {
                 throw std::invalid_argument("invalid unsupported-entry policy");
             }
+        }
+        header.compression.level = domain::legacy_compression_level;
+        if (document.contains("compression")) {
+            header.compression = parse_compression(document.at("compression"));
+            header.compression_rules = parse_compression_rules(document.at("compression"));
         }
         header.has_parent = document.at("has_parent").get<bool>();
         if (header.has_parent) {

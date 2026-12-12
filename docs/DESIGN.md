@@ -450,7 +450,7 @@ A frame length must be checked against the format limit before allocation or rea
 
 ### 9.2 Chunk objects
 
-A chunk object contains the encrypted representation of one plaintext chunk. Compression, when added later, is applied before encryption and recorded in authenticated flags. Content IDs always refer to the original uncompressed bytes.
+A chunk object contains the encrypted representation of one plaintext chunk. File-content compression is applied before encryption and recorded in authenticated flags. Content IDs always refer to the original uncompressed bytes.
 
 A chunk is valid for a specific expected ID only when all of the following succeed:
 
@@ -608,6 +608,12 @@ Every new snapshot receives one generation above the highest valid active genera
 10. Create the bounded authenticated summary containing the main ciphertext digest and reference-set commitment, publish it as the snapshot commit point, flush affected directories, and finish the session.
 
 Pre- and post-read metadata comparisons improve detection but do not make a changing file inherently consistent. For important active data, users should quiesce the application or use an operating-system snapshot. cpcp must not describe such backups as application-consistent.
+
+File-content compression defaults to zstd level 22, prioritizing reduced storage over backup speed and compression memory. `--compression=auto` attempts compression and stores the compressed payload only when it is smaller than the original chunk; `--compression=off` performs no compression attempt. `--compression-level=<n>` accepts levels from 1 through `ZSTD_maxCLevel()` and selects the level used with `auto`. Explicitly combining `--compression=off` with a global `--compression-level` is a usage error.
+
+`--compression-rule <regex>=<level|off>` adds an ordered rule for regular-file content. Rules use bounded ECMAScript regular expressions, matched with search semantics against the UTF-8 root-relative path using `/` separators. The first match supplies the effective compression mode and level; unmatched files use the global policy. A globally disabled policy may therefore be combined with rules that enable selected paths. At most 64 rules are accepted, each with a nonempty pattern of at most 512 bytes. These expressions are trusted user configuration: the standard-library regex engine does not guarantee linear or bounded execution time for every pattern and input.
+
+The fallback policy and ordered rules are authenticated in the snapshot header and summary and retained in the encrypted session journal. Resume inherits them rather than changing compression midway through a session. Dry-run uses the same selection. Compression level never enters chunk or file content IDs, and an existing object is validated and reused without recompression when its plaintext ID matches, regardless of the newly requested level. The selected level applies only to objects actually written by that invocation. Each object remains independently readable through its authenticated encoding flag; restoring does not require the policy or level. Snapshots without these policy fields are interpreted as the historical `auto` level 3 behavior with no path rules.
 
 `backup add --dry-run` reads selected sources and may validate existing objects under the requested policy, but uses read-only planning for absent chunks and never creates chunks, journals, sessions, or snapshots. Its `new_chunks` statistic counts each distinct absent chunk ID once; subsequent references to a chunk already included in the plan count as deduplicated, matching a real backup when source and repository state are unchanged. Its schema is `cpcp.backup-plan.v1` and its scope is `source-read-and-existing-object-checks`; it does not claim that publication was tested.
 
@@ -898,6 +904,11 @@ cpcp backup add ~/Documents ~/Photos --repo /mnt/backup/cpcp --tag weekly
 cpcp backup add /data --dry-run
 cpcp backup add /data --unsupported=fail --allow-partial --json
 cpcp backup add /data --full-source-read --revalidate-all
+cpcp backup add /data --compression=off
+cpcp backup add /data --compression=auto --compression-level=6
+cpcp backup add /data --compression-level=3 \
+  --compression-rule '\.txt$=22' \
+  --compression-rule '\.(zip|rar|7z|mp4)$|\.tar\.gz$=off'
 cpcp backup add /data --no-parent
 cpcp backup add /data --base 7
 cpcp backup status --json
@@ -998,7 +1009,7 @@ Likely dependencies are:
 | CLI11 | Command-line parsing |
 | nlohmann/json | Bounded configuration, snapshot record batches, and report serialization |
 | Catch2 | Unit and component tests |
-| zstd | Optional chunk and snapshot-batch compression in a later milestone |
+| zstd | Configurable file-content chunk compression with raw fallback, plus internal spool compression |
 | tl::expected | Conditional `Result<T>` fallback only when the supported toolchain baseline lacks reliable `std::expected` |
 
 Dependency additions require a concrete need, license review, and version locking. A dependency is not introduced merely because it is common.
@@ -1124,7 +1135,7 @@ Each object publication has one owner responsible for its commit transition. The
 
 `--jobs` and pipeline implementation follow profiling and simulator coverage. ThreadSanitizer tests exercise the actual concurrency model rather than serving as a substitute for protocol reasoning.
 
-The initial bounded pipeline accepts 1–8 workers and parallelizes only pure zstd chunk compression. Each batch holds at most `jobs × chunk_size` source and encoded bytes. Worker tasks have no repository, journal, or mutable-cache access. The owning backup thread consumes results in source order and remains solely responsible for content IDs, object publication, file identity, snapshot frames, journal checkpoints, and statistics. This deliberately does not claim parallel disk writes or lock-free deduplication.
+The initial bounded pipeline accepts 1–8 workers and parallelizes only pure zstd chunk compression. Each batch holds at most `jobs × chunk_size` source and encoded bytes. Each worker owns one reusable `ZSTD_CCtx` per compression level selected by the active policy; contexts never cross concurrent tasks. Worker tasks have no repository, journal, or mutable-cache access. Higher compression levels can substantially increase per-context memory and CPU cost, so increasing `--jobs` multiplies those costs rather than creating an unbounded thread pool. The owning backup thread consumes results in source order and remains solely responsible for content IDs, object publication, file identity, snapshot frames, journal checkpoints, and statistics. This deliberately does not claim parallel disk writes or lock-free deduplication.
 
 ### 14.8 Code style and reviewability
 
@@ -1161,6 +1172,8 @@ Tests provide evidence for behavior under the fault model; they do not prove tha
 ### 15.2 Deduplication and comparison tests
 
 - Identical files at multiple paths share objects while retaining independent metadata.
+- Compression-off, minimum/default/maximum levels, ordered path-rule precedence, and global-off with rule-enabled paths produce the intended authenticated encoding without changing plaintext identities; switching levels never rewrites or duplicates an existing healthy object.
+- Reusable zstd contexts preserve configured levels across calls, invalid levels and regexes are rejected, interrupted sessions retain their ordered rules, and mixed compressed/raw snapshots restore correctly in both implementations.
 - Changed prefixes, inserted bytes, empty files, and chunk-boundary sizes produce correct references.
 - A pre-existing damaged object without acceptable prior evidence fails deduplication validation and cannot enter a new valid snapshot.
 - An attacker-created placeholder without acceptable prior evidence cannot cause backup success.

@@ -96,6 +96,90 @@ SelectionPolicy parse_selection_policy(const json& object) {
     return policy;
 }
 
+json compression_json(
+    const domain::CompressionOptions& compression,
+    const std::vector<domain::CompressionRule>& rules
+) {
+    const bool automatic = compression.mode == domain::CompressionMode::automatic;
+    auto document = json{
+        {"mode", automatic ? "auto" : "off"},
+        {"level", automatic ? json(compression.level) : json(nullptr)},
+    };
+    auto encoded_rules = json::array();
+    for (const auto& rule : rules) {
+        const bool rule_automatic = rule.compression.mode == domain::CompressionMode::automatic;
+        encoded_rules.push_back({
+            {"pattern", rule.pattern},
+            {"mode", rule_automatic ? "auto" : "off"},
+            {"level", rule_automatic ? json(rule.compression.level) : json(nullptr)},
+        });
+    }
+    document["rules"] = std::move(encoded_rules);
+    return document;
+}
+
+std::vector<domain::CompressionRule> parse_compression_rules(const json& object) {
+    std::vector<domain::CompressionRule> rules;
+    if (!object.contains("rules")) {
+        return rules;
+    }
+    const auto& encoded = object.at("rules");
+    if (!encoded.is_array() || encoded.size() > domain::max_compression_rules) {
+        throw std::invalid_argument("invalid compression rule count");
+    }
+    for (const auto& item : encoded) {
+        domain::CompressionRule rule;
+        rule.pattern = require_string(item, "pattern");
+        const auto mode = require_string(item, "mode");
+        if (mode == "off") {
+            rule.compression.mode = domain::CompressionMode::off;
+            if (!item.at("level").is_null()) {
+                throw std::invalid_argument("disabled compression must have a null level");
+            }
+        } else if (mode == "auto") {
+            rule.compression.mode = domain::CompressionMode::automatic;
+            const auto level = require_uint<std::uint32_t>(item, "level");
+            if (level > static_cast<std::uint32_t>(domain::max_compression_level())) {
+                throw std::invalid_argument("compression level is out of range");
+            }
+            rule.compression.level = static_cast<int>(level);
+        } else {
+            throw std::invalid_argument("invalid compression mode");
+        }
+        rules.push_back(std::move(rule));
+    }
+    const auto valid = domain::validate_compression_rules(rules);
+    if (!valid) {
+        throw std::invalid_argument(valid.error().message);
+    }
+    return rules;
+}
+
+domain::CompressionOptions parse_compression(const json& object) {
+    domain::CompressionOptions compression;
+    const auto mode = require_string(object, "mode");
+    if (mode == "off") {
+        compression.mode = domain::CompressionMode::off;
+        if (!object.at("level").is_null()) {
+            throw std::invalid_argument("disabled compression must have a null level");
+        }
+    } else if (mode == "auto") {
+        compression.mode = domain::CompressionMode::automatic;
+        const auto level = require_uint<std::uint32_t>(object, "level");
+        if (level > static_cast<std::uint32_t>(domain::max_compression_level())) {
+            throw std::invalid_argument("compression level is out of range");
+        }
+        compression.level = static_cast<int>(level);
+    } else {
+        throw std::invalid_argument("invalid compression mode");
+    }
+    const auto valid = domain::validate_compression_options(compression);
+    if (!valid) {
+        throw std::invalid_argument(valid.error().message);
+    }
+    return compression;
+}
+
 json selection_stats_json(const SelectionStats& selection) {
     return {
         {"policy_skipped_entries", uint_string(selection.policy_skipped_entries)},
@@ -179,6 +263,7 @@ json summary_json(const SnapshotSummary& summary) {
         {"session_uuid", domain::hex_encode(summary.session_uuid)},
         {"status", summary.status},
         {"selection_policy", selection_policy_json(summary.selection_policy)},
+        {"compression", compression_json(summary.compression, summary.compression_rules)},
         {"tag", summary.tag.empty() ? json(nullptr) : json(summary.tag)},
         {"has_parent", summary.has_parent},
         {"parent_uuid", summary.has_parent
@@ -215,6 +300,12 @@ SnapshotSummary parse_summary(const json& document) {
     }
     if (document.contains("selection_policy")) {
         summary.selection_policy = parse_selection_policy(document.at("selection_policy"));
+    }
+    if (document.contains("compression")) {
+        summary.compression = parse_compression(document.at("compression"));
+        summary.compression_rules = parse_compression_rules(document.at("compression"));
+    } else {
+        summary.compression.level = domain::legacy_compression_level;
     }
     if (document.contains("tag") && !document.at("tag").is_null()) {
         summary.tag = require_string(document, "tag");
@@ -504,16 +595,28 @@ domain::Result<SnapshotWriter> SnapshotWriter::create(
     domain::Uuid session_uuid,
     std::optional<SnapshotSummary> parent,
     SelectionPolicy selection_policy,
+    domain::CompressionOptions compression,
+    std::vector<domain::CompressionRule> compression_rules,
     std::string tag
 ) {
     if (selection_policy.unsupported != "skip" && selection_policy.unsupported != "fail") {
         return std::unexpected(Error{ErrorCode::usage, "invalid unsupported-entry policy"});
+    }
+    const auto valid_compression = domain::validate_compression_options(compression);
+    if (!valid_compression) {
+        return std::unexpected(valid_compression.error());
+    }
+    const auto valid_rules = domain::validate_compression_rules(compression_rules);
+    if (!valid_rules) {
+        return std::unexpected(valid_rules.error());
     }
     SnapshotSummary summary;
     context.session_uuid = session_uuid;
     summary.context = context;
     summary.session_uuid = context.session_uuid;
     summary.selection_policy = std::move(selection_policy);
+    summary.compression = compression;
+    summary.compression_rules = std::move(compression_rules);
     summary.tag = std::move(tag);
     if (parent) {
         summary.has_parent = true;
@@ -579,6 +682,7 @@ domain::Result<SnapshotWriter> SnapshotWriter::create(
             ? json(crypto::to_hex(result.summary_.parent_summary_digest))
             : json(nullptr)},
         {"selection", selection_policy_json(result.summary_.selection_policy)},
+        {"compression", compression_json(result.summary_.compression, result.summary_.compression_rules)},
         {"tag", result.summary_.tag.empty() ? json(nullptr) : json(result.summary_.tag)},
     });
     if (!appended) {
@@ -787,6 +891,8 @@ domain::Result<SnapshotSummary> SnapshotWriter::finish(
                     || header->selection_policy.one_file_system != summary_.selection_policy.one_file_system
                     || header->selection_policy.exclusions != summary_.selection_policy.exclusions
                     || header->selection_policy.symlinks != summary_.selection_policy.symlinks
+                    || header->compression != summary_.compression
+                    || header->compression_rules != summary_.compression_rules
                     || header->tag != summary_.tag) {
                     return std::unexpected(Error{ErrorCode::integrity, "snapshot header semantics mismatch"});
                 }

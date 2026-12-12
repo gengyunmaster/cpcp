@@ -776,7 +776,7 @@ create a temporary file on the destination filesystem
   -> atomically publish to the final path only if overwrite policy permits it
 ```
 
-The default is to refuse overwriting existing paths. `--overwrite` requires confirmation or `--yes`, and `--dry-run` reports planned changes without writing them. A dry-run validates the selected manifest and destination plan but does not imply that every referenced chunk has passed deep content verification; its report states this scope.
+The default is to refuse overwriting existing paths. `--overwrite` requires confirmation or `--yes`, and `--dry-run` reports planned changes without writing them. `--path` may be repeated to restore several exact root-relative paths in one authenticated manifest pass and destination plan. Every requested path must exist; any missing path fails the operation before destination creation. Overlapping selections are materialized only once, and the JSON report includes the requested `paths`. A dry-run validates the selected manifest and destination plan but does not imply that every referenced chunk has passed deep content verification; its report states this scope.
 
 Restoration must constrain every output to the selected destination, reject traversal and absolute paths, and avoid following attacker-controlled symbolic links during path creation. Handle-relative traversal or an equivalent platform mechanism is preferred over repeated path-string checks.
 
@@ -939,6 +939,7 @@ cpcp snapshot restore latest --to ./restored --dry-run
 cpcp snapshot restore latest-complete --to ./restored
 cpcp snapshot restore latest --to ./restored --allow-partial
 cpcp snapshot restore 7 --root index:0 --path a.txt --to ./restored
+cpcp snapshot restore 7 --root index:0 --path a.txt --path sub/b.txt --to ./restored
 cpcp snapshot restore 7 --to ./restored --strict-metadata
 cpcp snapshot restore 7 --to ./restored --sanitize-names
 cpcp snapshot restore 7 --to ./restored --overwrite --yes

@@ -301,7 +301,7 @@ TEST_CASE("restore materializes empty roots and selects empty directories") {
     cpcp::application::RestoreOptions selected;
     selected.destination = fixture.path() / "selected-empty";
     selected.root_label = "source";
-    selected.path = "empty-child";
+    selected.paths = {"empty-child"};
     REQUIRE(cpcp::application::restore_snapshot(repository, password(), 2, selected));
     REQUIRE(std::filesystem::is_directory(selected.destination / "source" / "empty-child"));
 }

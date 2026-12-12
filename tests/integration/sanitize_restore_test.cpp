@@ -74,7 +74,7 @@ TEST_CASE("name sanitization is deterministic, mapped, and dry-run safe") {
     cpcp::application::RestoreOptions selected;
     selected.destination = root / "selected";
     selected.root_label = "source";
-    selected.path = "normal.txt";
+    selected.paths = {"normal.txt"};
     REQUIRE(cpcp::application::restore_snapshot(repository, password(), 1, selected));
     REQUIRE(std::filesystem::exists(selected.destination / "source" / "normal.txt"));
     std::filesystem::remove_all(root);

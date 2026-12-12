@@ -45,7 +45,7 @@ struct RestoreOptions {
     std::filesystem::path destination;
     std::optional<std::uint32_t> root;
     std::optional<std::string> root_label;
-    std::optional<std::string> path;
+    std::vector<std::string> paths;
     bool strip_root = false;
     bool overwrite = false;
     bool yes = false;

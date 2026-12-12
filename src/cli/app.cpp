@@ -439,7 +439,7 @@ int run(int argc, char** argv) {
     restore->add_option("snapshot", restore_selector)->required();
     restore->add_option("--to", restore_options.destination)->required();
     restore->add_option("--root", root_selector);
-    restore->add_option("--path", restore_options.path);
+    restore->add_option("--path", restore_options.paths, "Restore a root-relative path; repeat for multiple paths")->expected(-1);
     restore->add_flag("--strip-root", restore_options.strip_root);
     restore->add_flag("--overwrite", restore_options.overwrite);
     restore->add_flag("--yes", restore_options.yes);

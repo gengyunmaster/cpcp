@@ -252,6 +252,7 @@ int run_restore_command(
             {"symlinks", std::to_string(report->symlinks)},
             {"metadata_warnings", std::to_string(report->metadata_warnings)},
             {"destination", restore.destination.string()},
+            {"paths", restore.paths},
             {"name_map", restore.sanitize_names && !restore.dry_run
                 ? nlohmann::json((restore.name_map.empty() ? restore.destination / "cpcp-name-map.ndjson" : restore.name_map).string())
                 : nlohmann::json(nullptr)},

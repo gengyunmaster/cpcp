@@ -100,6 +100,38 @@ if(NOT single_output MATCHES "\"files\": \"1\"")
 endif()
 
 execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" snapshot restore 1 --root index:0
+        --path empty.txt --path sub/b.txt --to "${root}/multiple"
+        --repo "${repo}" --password-file "${password}" --json
+    RESULT_VARIABLE multiple_result
+    OUTPUT_VARIABLE multiple_output
+    ERROR_VARIABLE multiple_error
+)
+if(NOT multiple_result EQUAL 0)
+    message(FATAL_ERROR "Multi-path restore failed ${multiple_result}: ${multiple_error}")
+endif()
+file(READ "${root}/multiple/source/empty.txt" multiple_empty)
+file(READ "${root}/multiple/source/sub/b.txt" multiple_b)
+if(NOT multiple_empty STREQUAL "" OR NOT multiple_b STREQUAL "world")
+    message(FATAL_ERROR "Multi-path restore contents are incorrect")
+endif()
+if(EXISTS "${root}/multiple/source/a.txt"
+    OR NOT multiple_output MATCHES "\"paths\":")
+    message(FATAL_ERROR "Multi-path restore selection is incorrect: ${multiple_output}")
+endif()
+
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" snapshot restore 1 --root index:0
+        --path empty.txt --path absent.txt --to "${root}/missing-multiple"
+        --repo "${repo}" --password-file "${password}"
+    RESULT_VARIABLE missing_multiple_result
+    ERROR_VARIABLE missing_multiple_error
+)
+if(NOT missing_multiple_result EQUAL 1 OR EXISTS "${root}/missing-multiple")
+    message(FATAL_ERROR "A missing path did not fail the multi-path restore")
+endif()
+
+execute_process(
     COMMAND "${CPCP_EXECUTABLE}" snapshot restore latest --to "${restored}"
         --repo "${repo}" --password-file "${password}"
     RESULT_VARIABLE conflict_result

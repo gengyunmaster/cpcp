@@ -23,7 +23,7 @@ The current implementation provides authenticated repository configuration, encr
 - Idempotent main/summary publication after interruption
 - `backup check` with added/missing/type-changed detection, content identities, repository validation, and `--changes-only` filtering
 - `snapshot list`, `show`, authenticated `ls` / `find` with entry-type filters, `diff`, and full or selective `restore`
-- Restore dry-run planning, prefixed root selectors, deterministic name sanitization, and NDJSON path maps
+- Restore dry-run planning, repeated `--path` selection, prefixed root selectors, deterministic name sanitization, and NDJSON path maps
 - Backup dry-run plans that never create chunks, journals, sessions, or snapshots
 - Authenticated snapshot tags and inherited `--password-fd` credentials
 - Bounded JSON and streaming NDJSON snapshot-entry reports

@@ -418,17 +418,19 @@ bool selected_restore_root(
     return true;
 }
 
+bool selected_restore_path(const RestoreOptions& options, const std::string& path) {
+    return options.paths.empty() || std::ranges::find(options.paths, path) != options.paths.end();
+}
+
 bool selected_restore_directory(const RestoreOptions& options, const DirectoryInfo& directory) {
-    if (!options.path) {
+    if (options.paths.empty() || directory.path.empty() || directory.path == ".") {
         return true;
     }
-    const auto& target = *options.path;
-    if (directory.path.empty() || directory.path == ".") {
-        return true;
-    }
-    return target.starts_with(directory.path)
-        && (target.size() == directory.path.size()
-            || target[directory.path.size()] == '/');
+    return std::ranges::any_of(options.paths, [&](const std::string& target) {
+        return target.starts_with(directory.path)
+            && (target.size() == directory.path.size()
+                || target[directory.path.size()] == '/');
+    });
 }
 
 domain::Result<bool> plan_restore_destinations(
@@ -449,7 +451,7 @@ domain::Result<bool> plan_restore_destinations(
     if (!destinations) {
         return std::unexpected(destinations.error());
     }
-    bool requested_path_found = !options.path;
+    std::set<std::string> unmatched_paths(options.paths.begin(), options.paths.end());
     const auto add = [&](std::uint32_t root, const std::string& relative) -> domain::Result<void> {
         const auto output = output_path(
             options.destination,
@@ -493,9 +495,7 @@ domain::Result<bool> plan_restore_destinations(
                 || !selected_restore_directory(options, *directory)) {
                 continue;
             }
-            if (options.path && directory->path == *options.path) {
-                requested_path_found = true;
-            }
+            unmatched_paths.erase(directory->path);
             if (!directory->path.empty() && directory->path != ".") {
                 const auto added = add(directory->root, directory->path);
                 if (!added) {
@@ -508,10 +508,10 @@ domain::Result<bool> plan_restore_destinations(
                 return std::unexpected(file.error());
             }
             if (!selected_restore_root(summary, options, file->root)
-                || (options.path && *options.path != file->path)) {
+                || !selected_restore_path(options, file->path)) {
                 continue;
             }
-            requested_path_found = true;
+            unmatched_paths.erase(file->path);
             const auto added = add(file->root, file->path);
             if (!added) {
                 return std::unexpected(added.error());
@@ -522,10 +522,10 @@ domain::Result<bool> plan_restore_destinations(
                 return std::unexpected(link.error());
             }
             if (!selected_restore_root(summary, options, link->root)
-                || (options.path && *options.path != link->path)) {
+                || !selected_restore_path(options, link->path)) {
                 continue;
             }
-            requested_path_found = true;
+            unmatched_paths.erase(link->path);
             const auto added = add(link->root, link->path);
             if (!added) {
                 return std::unexpected(added.error());
@@ -539,7 +539,7 @@ domain::Result<bool> plan_restore_destinations(
             "restore destination planning failed: " + finished.error().message,
         });
     }
-    return requested_path_found;
+    return unmatched_paths.empty();
 }
 
 domain::Result<void> apply_metadata(
@@ -779,10 +779,12 @@ domain::Result<RestoreReport> restore_snapshot(
     if (options.root && options.root_label) {
         return std::unexpected(Error{ErrorCode::usage, "root index and label are mutually exclusive"});
     }
-    if (options.path && !domain::valid_snapshot_path(*options.path, false)) {
-        return std::unexpected(Error{ErrorCode::usage, "restore path must remain relative to its root"});
+    for (const auto& path : options.paths) {
+        if (!domain::valid_snapshot_path(path, false)) {
+            return std::unexpected(Error{ErrorCode::usage, "restore paths must remain relative to their root"});
+        }
     }
-    if (options.path && !options.root && summary->roots.size() != 1) {
+    if (!options.paths.empty() && !options.root && summary->roots.size() != 1) {
         return std::unexpected(Error{ErrorCode::usage, "--root is required with --path in a multi-root snapshot"});
     }
     if (options.root && !std::ranges::any_of(summary->roots, [&](const repository::RootInfo& root) {
@@ -820,7 +822,7 @@ domain::Result<RestoreReport> restore_snapshot(
         return std::unexpected(planned.error());
     }
     if (!*planned) {
-        return std::unexpected(Error{ErrorCode::permanent_io, "requested restore path was not found"});
+        return std::unexpected(Error{ErrorCode::permanent_io, "one or more requested restore paths were not found"});
     }
 
     std::error_code filesystem_error;
@@ -905,7 +907,7 @@ domain::Result<RestoreReport> restore_snapshot(
         return selected_restore_root(*summary, options, root);
     };
     const auto selected_file = [&](const FileInfo& file) {
-        return selected_root(file.root) && (!options.path || *options.path == file.path);
+        return selected_root(file.root) && selected_restore_path(options, file.path);
     };
     const auto selected_directory = [&](const DirectoryInfo& directory) {
         return selected_root(directory.root) && selected_restore_directory(options, directory);
@@ -1110,7 +1112,7 @@ domain::Result<RestoreReport> restore_snapshot(
             if (!link) {
                 return std::unexpected(link.error());
             }
-            if (!selected_root(link->root) || (options.path && *options.path != link->path)) {
+            if (!selected_root(link->root) || !selected_restore_path(options, link->path)) {
                 break;
             }
             const auto final = mapped_path(link->root, link->path);
@@ -1170,7 +1172,7 @@ domain::Result<RestoreReport> restore_snapshot(
                 return std::unexpected(ownership.error());
             }
             if (!options.restore_ownership || !selected_root(ownership->root)
-                || (options.path && *options.path != ownership->path) || options.dry_run) {
+                || !selected_restore_path(options, ownership->path) || options.dry_run) {
                 break;
             }
             const auto path = output_path(

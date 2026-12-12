@@ -35,6 +35,8 @@ bool valid_record_type(RecordType type) {
     case RecordType::directory:
     case RecordType::symlink:
     case RecordType::ownership:
+    case RecordType::extended_attribute:
+    case RecordType::metadata_warning:
     case RecordType::final_summary:
         return true;
     }

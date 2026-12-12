@@ -137,6 +137,8 @@ Record types are:
 | 9 | Directory |
 | 10 | Symbolic link |
 | 11 | Ownership metadata |
+| 12 | POSIX extended attribute |
+| 13 | Metadata warning |
 | 255 | Final summary |
 
 The final summary uses `TAG_FINAL`; all other records use `TAG_MESSAGE`. Missing FINAL, data after FINAL, unexpected record tags, frame reordering, wrong context, and oversized frames are errors.
@@ -224,3 +226,9 @@ An optional snapshot `tag` is stored in both the summary and main header and che
 ### Verification-evidence counters
 
 Snapshot summary and final-record `stats` may contain the canonical decimal-string fields `current_validated_objects` and `prior_evidence_objects`. They count distinct chunk IDs that were fully validated during the current backup invocation or accepted from authenticated base/cache evidence, respectively. Newly written objects validated before publication belong to the first category. Absence denotes zero for older v1 snapshots. These counters describe the backup's evidence policy; they are not current repository-health claims when read later.
+
+## 9. Extended metadata records
+
+File and directory records may contain an optional `native` object with an unsigned `attributes` value and a nullable `created_at` timestamp. Creation timestamps use signed decimal-string seconds and normalized nanoseconds. Absence or null denotes no recorded native metadata. These fields are informational and do not enter file content identity.
+
+Record type 12 uses schema `cpcp.xattr.v1` with `root`, `path`, and hexadecimal `name` and `value`. Names must decode to 1–255 non-NUL bytes and values may not exceed 256 KiB. Record type 13 uses schema `cpcp.metadata-warning.v1` with `root`, `path`, and a nonempty `reason`. Warning records contribute to authenticated `metadata_warnings` statistics and are validated during full manifest verification. Both record types use the normal authenticated frame envelope and size bounds.

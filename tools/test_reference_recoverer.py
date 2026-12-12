@@ -28,6 +28,11 @@ class RecovererTest:
         (self.source / "sub" / "b.txt").write_bytes(b"world")
         pattern = bytes(range(256))
         (self.source / "many-chunks.bin").write_bytes(pattern * (17 * 1024 * 1024 // len(pattern)))
+        if hasattr(os, "setxattr"):
+            try:
+                os.setxattr(self.source / "a.txt", "user.cpcp.reference", b"reference")
+            except OSError:
+                pass
         os.symlink("a.txt", self.source / "link.txt")
         self.run(self.cpcp, "repo", "init", str(self.repo),
                  "--password-file", str(self.password),

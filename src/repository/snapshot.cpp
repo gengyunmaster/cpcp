@@ -180,6 +180,19 @@ domain::CompressionOptions parse_compression(const json& object) {
     return compression;
 }
 
+json native_json(const std::optional<domain::NativeMetadata>& native) {
+    if (!native) {
+        return nullptr;
+    }
+    return {
+        {"attributes", native->attributes},
+        {"created_at", native->has_creation_time
+            ? json{{"seconds", std::to_string(native->creation_seconds)},
+                {"nanoseconds", native->creation_nanoseconds}}
+            : json(nullptr)},
+    };
+}
+
 json selection_stats_json(const SelectionStats& selection) {
     return {
         {"policy_skipped_entries", uint_string(selection.policy_skipped_entries)},
@@ -199,6 +212,7 @@ json stats_json(const SnapshotStats& stats) {
         {"source_reused_files", uint_string(stats.source_reused_files)},
         {"current_validated_objects", uint_string(stats.current_validated_objects)},
         {"prior_evidence_objects", uint_string(stats.prior_evidence_objects)},
+        {"metadata_warnings", uint_string(stats.metadata_warnings)},
         {"chunk_set_commitment", crypto::to_hex(stats.chunk_set_commitment)},
     };
     if (stats.selection) {
@@ -226,6 +240,9 @@ SnapshotStats parse_stats(const json& object) {
     }
     if (object.contains("prior_evidence_objects")) {
         stats.prior_evidence_objects = require_string_uint(object, "prior_evidence_objects");
+    }
+    if (object.contains("metadata_warnings")) {
+        stats.metadata_warnings = require_string_uint(object, "metadata_warnings");
     }
     stats.chunk_set_commitment = require_hex<32>(object, "chunk_set_commitment");
     if (object.contains("selection")) {
@@ -729,6 +746,7 @@ domain::Result<void> SnapshotWriter::append_directory(const DirectoryInfo& direc
             {"nanoseconds", directory.mtime_nanoseconds},
         }},
         {"mode", directory.mode},
+        {"native", native_json(directory.native)},
     });
 }
 
@@ -757,6 +775,29 @@ domain::Result<void> SnapshotWriter::append_ownership(const OwnershipInfo& owner
     });
 }
 
+domain::Result<void> SnapshotWriter::append_extended_attribute(
+    const ExtendedAttributeInfo& attribute
+) {
+    return append(crypto::RecordType::extended_attribute, {
+        {"schema", "cpcp.xattr.v1"},
+        {"root", attribute.root},
+        {"path", attribute.path},
+        {"name", domain::hex_encode(std::as_bytes(std::span(attribute.name)))},
+        {"value", domain::hex_encode(attribute.value)},
+    });
+}
+
+domain::Result<void> SnapshotWriter::append_metadata_warning(
+    const MetadataWarningInfo& warning
+) {
+    return append(crypto::RecordType::metadata_warning, {
+        {"schema", "cpcp.metadata-warning.v1"},
+        {"root", warning.root},
+        {"path", warning.path},
+        {"reason", warning.reason},
+    });
+}
+
 domain::Result<void> SnapshotWriter::append_file_header(const FileInfo& file) {
     return append(crypto::RecordType::file_header, {
         {"schema", "cpcp.file.v1"},
@@ -771,6 +812,7 @@ domain::Result<void> SnapshotWriter::append_file_header(const FileInfo& file) {
             {"nanoseconds", file.mtime_nanoseconds},
         }},
         {"mode", file.mode},
+        {"native", native_json(file.native)},
     });
 }
 

@@ -66,6 +66,7 @@ bool same_stats(
         && left.source_reused_files == right.source_reused_files
         && left.current_validated_objects == right.current_validated_objects
         && left.prior_evidence_objects == right.prior_evidence_objects
+        && left.metadata_warnings == right.metadata_warnings
         && left.chunk_set_commitment == right.chunk_set_commitment
         && left.selection.has_value() == right.selection.has_value()
         && (!left.selection || !right.selection
@@ -99,6 +100,7 @@ domain::Result<std::uint64_t> verify_snapshot(
     std::uint64_t chunk_count = 0;
     std::uint64_t policy_skips = 0;
     std::uint64_t failures = 0;
+    std::uint64_t metadata_warnings = 0;
     std::uint64_t files = 0;
     std::uint64_t directories = 0;
     std::uint64_t symlinks = 0;
@@ -288,6 +290,30 @@ domain::Result<std::uint64_t> verify_snapshot(
             last_completed.reset();
             break;
         }
+        case crypto::RecordType::extended_attribute: {
+            const auto attribute = repository::parse_extended_attribute(**record);
+            if (!attribute || current || root_index != summary.roots.size()
+                || !std::ranges::any_of(summary.roots, [&](const repository::RootInfo& root) {
+                    return root.index == attribute->root;
+                })
+                || !domain::valid_snapshot_path(attribute->path, false)) {
+                return std::unexpected(Error{ErrorCode::integrity, "invalid extended attribute record"});
+            }
+            break;
+        }
+        case crypto::RecordType::metadata_warning: {
+            const auto warning = repository::parse_metadata_warning(**record);
+            if (!warning || current || root_index != summary.roots.size()
+                || !std::ranges::any_of(summary.roots, [&](const repository::RootInfo& root) {
+                    return root.index == warning->root;
+                })
+                || !domain::valid_snapshot_path(warning->path, true)
+                || warning->reason.empty()) {
+                return std::unexpected(Error{ErrorCode::integrity, "invalid metadata warning record"});
+            }
+            ++metadata_warnings;
+            break;
+        }
         case crypto::RecordType::final_summary: {
             auto stats = repository::parse_final_stats(**record);
             auto status = repository::parse_final_status(**record);
@@ -345,6 +371,7 @@ domain::Result<std::uint64_t> verify_snapshot(
     }
     if ((summary.status == "complete" && failures != 0)
         || (summary.status == "partial" && failures == 0)
+        || summary.stats.metadata_warnings != metadata_warnings
         || (summary.stats.selection
             && (summary.stats.selection->policy_skipped_entries != policy_skips
                 || summary.stats.selection->failed_entries != failures))) {
@@ -610,6 +637,25 @@ domain::Result<void> apply_metadata(
         ++warnings;
         if (strict) {
             return std::unexpected(Error{ErrorCode::source_changed, "target filesystem changed the modification timestamp precision"});
+        }
+    }
+    return {};
+}
+
+domain::Result<void> apply_native_metadata(
+    const std::filesystem::path& path,
+    const std::optional<domain::NativeMetadata>& native,
+    bool strict,
+    std::uint64_t& warnings
+) {
+    if (!native) {
+        return {};
+    }
+    const auto applied = platform::apply_native_metadata(path, *native);
+    if (!applied) {
+        ++warnings;
+        if (strict) {
+            return std::unexpected(applied.error());
         }
     }
     return {};
@@ -940,6 +986,15 @@ domain::Result<RestoreReport> restore_snapshot(
             if (!result) {
                 return std::unexpected(result.error());
             }
+            result = apply_native_metadata(
+                directories.back().second,
+                directories.back().first.native,
+                options.strict_metadata,
+                report.metadata_warnings
+            );
+            if (!result) {
+                return std::unexpected(result.error());
+            }
             directories.pop_back();
             ++report.directories;
         }
@@ -1101,6 +1156,15 @@ domain::Result<RestoreReport> restore_snapshot(
                 if (!result) {
                     return std::unexpected(result.error());
                 }
+                result = apply_native_metadata(
+                    temporary,
+                    current->native,
+                    options.strict_metadata,
+                    report.metadata_warnings
+                );
+                if (!result) {
+                    return std::unexpected(result.error());
+                }
                 if (options.overwrite) {
                     result = platform::replace_file(temporary, final);
                 } else {
@@ -1230,6 +1294,49 @@ domain::Result<RestoreReport> restore_snapshot(
         case crypto::RecordType::policy_skip:
         case crypto::RecordType::failure:
             break;
+        case crypto::RecordType::extended_attribute: {
+            const auto attribute = repository::parse_extended_attribute(**record);
+            if (!attribute) {
+                return std::unexpected(attribute.error());
+            }
+            if (!std::ranges::any_of(summary->roots, [&](const repository::RootInfo& root) {
+                    return root.index == attribute->root;
+                })
+                || !domain::valid_snapshot_path(attribute->path, false)) {
+                return std::unexpected(Error{ErrorCode::integrity, "invalid extended attribute restore record"});
+            }
+            if (!selected_root(attribute->root) || !selected_restore_path(options, attribute->path)
+                || !options.restore_extended_attributes || options.dry_run) {
+                break;
+            }
+            const auto final = mapped_path(attribute->root, attribute->path);
+            const auto applied = platform::set_extended_attribute(
+                final,
+                attribute->name,
+                attribute->value
+            );
+            if (!applied) {
+                ++report.metadata_warnings;
+                if (options.strict_metadata) {
+                    return std::unexpected(applied.error());
+                }
+            }
+            break;
+        }
+        case crypto::RecordType::metadata_warning: {
+            const auto warning = repository::parse_metadata_warning(**record);
+            if (!warning) {
+                return std::unexpected(warning.error());
+            }
+            if (!std::ranges::any_of(summary->roots, [&](const repository::RootInfo& root) {
+                    return root.index == warning->root;
+                })
+                || !domain::valid_snapshot_path(warning->path, true)
+                || warning->reason.empty()) {
+                return std::unexpected(Error{ErrorCode::integrity, "invalid metadata warning restore record"});
+            }
+            break;
+        }
         case crypto::RecordType::final_summary:
             break;
         }

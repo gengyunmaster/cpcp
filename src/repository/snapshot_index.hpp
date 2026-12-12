@@ -30,6 +30,7 @@ struct SnapshotPathMetadata {
     std::uint64_t device = 0;
     std::uint64_t inode = 0;
     crypto::Digest file_id{};
+    std::optional<domain::NativeMetadata> native;
 };
 
 class SnapshotPathIndex {

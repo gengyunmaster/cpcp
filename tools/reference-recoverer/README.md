@@ -19,6 +19,7 @@ The recoverer:
 - validates snapshot summaries, full secretstream manifests, file identities, and chunk metadata before writing output;
 - decrypts chunks with XChaCha20-Poly1305 and verifies every chunk ID;
 - reconstructs regular files and baseline mode and mtime metadata;
+- reads newer native and extended-attribute records without applying them; this is not a complete platform-metadata restoration tool;
 - never modifies the repository, resumes sessions, updates caches, or performs garbage collection.
 
 Passwords and master keys are handled by Python and its libsodium bindings. Python does not provide the C++ implementation's explicit move-only ownership and guaranteed zeroization guarantees. Use a protected password file and an appropriate recovery environment. An incorrect password returns 5; repository or snapshot integrity failures return 4; usage errors return 2; other runtime failures return 1.

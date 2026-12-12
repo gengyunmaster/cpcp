@@ -4,13 +4,21 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace {
 
-#ifndef _WIN32
 cpcp::crypto::SecretBytes password() {
     const std::string text = "password";
     cpcp::domain::Bytes bytes;
@@ -18,6 +26,70 @@ cpcp::crypto::SecretBytes password() {
         bytes.push_back(static_cast<std::byte>(static_cast<unsigned char>(value)));
     }
     return cpcp::crypto::SecretBytes::copy(bytes).value();
+}
+
+#ifndef _WIN32
+std::vector<cpcp::repository::ExtendedAttributeInfo> snapshot_xattrs(
+    const std::filesystem::path& repository,
+    std::uint64_t generation
+) {
+    const auto unlocked = cpcp::repository::load_config(repository, password()).value();
+    const auto summaries = cpcp::repository::list_snapshots(
+        repository,
+        unlocked.config,
+        unlocked.master_key
+    ).value();
+    const auto summary = std::ranges::find_if(summaries, [&](const auto& candidate) {
+        return candidate.context.generation == generation;
+    });
+    if (summary == summaries.end()) {
+        throw std::runtime_error("snapshot is missing in the metadata test");
+    }
+    auto reader = cpcp::repository::SnapshotReader::open(
+        repository,
+        unlocked.config,
+        unlocked.master_key,
+        *summary
+    ).value();
+    std::vector<cpcp::repository::ExtendedAttributeInfo> result;
+    while (true) {
+        const auto record = reader.next().value();
+        if (!record) {
+            break;
+        }
+        if (record->type == cpcp::crypto::RecordType::extended_attribute) {
+            result.push_back(cpcp::repository::parse_extended_attribute(*record).value());
+        }
+    }
+    return result;
+}
+
+cpcp::domain::Bytes text_bytes(std::string_view text) {
+    const auto bytes = std::as_bytes(std::span(text));
+    return cpcp::domain::Bytes(bytes.begin(), bytes.end());
+}
+
+const cpcp::repository::ExtendedAttributeInfo* find_xattr(
+    const std::vector<cpcp::repository::ExtendedAttributeInfo>& attributes,
+    std::string_view name
+) {
+    const auto found = std::ranges::find_if(attributes, [&](const auto& attribute) {
+        return attribute.name == name;
+    });
+    return found == attributes.end() ? nullptr : &*found;
+}
+
+void require_xattr(
+    const std::filesystem::path& path,
+    std::string_view name,
+    const cpcp::domain::Bytes& expected
+) {
+    const auto report = cpcp::platform::read_extended_attributes(path).value();
+    const auto found = std::ranges::find_if(report.attributes, [&](const auto& attribute) {
+        return attribute.name == name;
+    });
+    REQUIRE(found != report.attributes.end());
+    REQUIRE(found->value == expected);
 }
 #endif
 
@@ -93,6 +165,137 @@ TEST_CASE("ownership and privileged permission bits require explicit restoration
     strict.destination = root / "restored-strict";
     strict.strict_metadata = true;
     REQUIRE_FALSE(cpcp::application::restore_snapshot(repository, password(), 3, strict));
+    std::filesystem::remove_all(root);
+}
+#endif
+
+#ifndef _WIN32
+TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in restoration") {
+    const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "extended-attribute-test";
+    std::filesystem::remove_all(root);
+    const auto repository = root / "repo";
+    const auto source = root / "source";
+    std::filesystem::create_directories(source / "directory");
+    {
+        std::ofstream(source / "file.txt") << "hello";
+    }
+    const cpcp::domain::Bytes binary{std::byte{0}, std::byte{0xff}, std::byte{0x10}};
+    const cpcp::domain::Bytes text = text_bytes("text");
+    const cpcp::domain::Bytes directory = text_bytes("directory");
+    const auto set = [&](const std::filesystem::path& path, std::string_view name, const auto& value) {
+        const auto result = cpcp::platform::set_extended_attribute(path, name, value);
+        if (!result) {
+            std::filesystem::remove_all(root);
+            SKIP("extended attributes are unavailable on this test filesystem");
+        }
+    };
+    set(source / "file.txt", "user.cpcp-binary", binary);
+    set(source / "file.txt", "user.cpcp-text", text);
+    set(source / "directory", "user.cpcp-directory", directory);
+
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+    REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
+    const auto first_attributes = snapshot_xattrs(repository, 1);
+    REQUIRE(first_attributes.size() == 3);
+    REQUIRE(find_xattr(first_attributes, "user.cpcp-binary")->value == binary);
+    REQUIRE(find_xattr(first_attributes, "user.cpcp-text")->value == text);
+    REQUIRE(find_xattr(first_attributes, "user.cpcp-directory")->value == directory);
+
+    const auto second = cpcp::application::backup_add(repository, password(), {source}, {}).value().snapshot;
+    REQUIRE(second.stats.source_reused_files == 1);
+    const auto second_attributes = snapshot_xattrs(repository, 2);
+    REQUIRE(second_attributes.size() == 3);
+    REQUIRE(find_xattr(second_attributes, "user.cpcp-binary")->value == binary);
+
+    std::ofstream(source / "file.txt", std::ios::trunc) << "changed content";
+    cpcp::application::BackupOptions interrupted;
+    interrupted.interrupt_after_chunks_for_testing = 1;
+    REQUIRE_FALSE(cpcp::application::backup_add(
+        repository, password(), {source}, interrupted
+    ));
+    const auto sessions = cpcp::application::backup_status(repository, password()).value();
+    REQUIRE(sessions.size() == 1);
+    const auto resumed = cpcp::application::backup_resume(
+        repository, password(), sessions.front().session_uuid, {}
+    ).value().snapshot;
+    REQUIRE(resumed.stats.files == 1);
+    REQUIRE(snapshot_xattrs(repository, 3).size() == 3);
+    REQUIRE(cpcp::application::verify_repository(
+        repository,
+        password(),
+        cpcp::application::VerifyOptions{true, false}
+    ));
+
+    cpcp::application::RestoreOptions restore;
+    restore.destination = root / "restored-default";
+    REQUIRE(cpcp::application::restore_snapshot(repository, password(), 3, restore));
+    const auto default_report = cpcp::platform::read_extended_attributes(
+        restore.destination / "source" / "file.txt"
+    ).value();
+    REQUIRE(default_report.attributes.empty());
+
+    restore.destination = root / "restored-attributes";
+    restore.restore_extended_attributes = true;
+    REQUIRE(cpcp::application::restore_snapshot(repository, password(), 3, restore));
+    require_xattr(restore.destination / "source" / "file.txt", "user.cpcp-binary", binary);
+    require_xattr(restore.destination / "source" / "file.txt", "user.cpcp-text", text);
+    require_xattr(restore.destination / "source" / "directory", "user.cpcp-directory", directory);
+    std::filesystem::remove_all(root);
+}
+#endif
+
+#ifdef _WIN32
+TEST_CASE("Windows native attributes and creation time survive restoration") {
+    const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "native-metadata-test";
+    std::filesystem::remove_all(root);
+    const auto repository = root / "repo";
+    const auto source = root / "source";
+    std::filesystem::create_directories(source / "directory");
+    {
+        std::ofstream(source / "file.txt") << "hello";
+    }
+    constexpr DWORD mask = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN
+        | FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+    REQUIRE(SetFileAttributesW((source / "file.txt").c_str(), mask));
+    REQUIRE(SetFileAttributesW((source / "directory").c_str(), FILE_ATTRIBUTE_HIDDEN));
+    auto source_file = cpcp::platform::BinaryFile::open_read(source / "file.txt").value();
+    const auto source_metadata = source_file.metadata().value();
+
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+    REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
+
+    const auto unlocked = cpcp::repository::load_config(repository, password()).value();
+    const auto summaries = cpcp::repository::list_snapshots(repository, unlocked.config, unlocked.master_key).value();
+    auto reader = cpcp::repository::SnapshotReader::open(repository, unlocked.config, unlocked.master_key, summaries.back()).value();
+    std::optional<cpcp::domain::NativeMetadata> recorded;
+    while (true) {
+        const auto record = reader.next().value();
+        if (!record) {
+            break;
+        }
+        if (record->type == cpcp::crypto::RecordType::file_header) {
+            const auto file = cpcp::repository::parse_file_header(*record).value();
+            if (file.path == "file.txt") {
+                recorded = file.native;
+            }
+        }
+    }
+    REQUIRE(recorded == source_metadata.native);
+
+    cpcp::application::RestoreOptions restore;
+    restore.destination = root / "restored";
+    REQUIRE(cpcp::application::restore_snapshot(repository, password(), 1, restore));
+    auto restored_file = cpcp::platform::BinaryFile::open_read(restore.destination / "source" / "file.txt").value();
+    const auto restored_metadata = restored_file.metadata().value();
+    REQUIRE(restored_metadata.native == source_metadata.native);
+    REQUIRE((GetFileAttributesW((restore.destination / "source" / "directory").c_str()) & FILE_ATTRIBUTE_HIDDEN) != 0);
+    REQUIRE(cpcp::application::verify_repository(repository, password(), {true, false}));
     std::filesystem::remove_all(root);
 }
 #endif

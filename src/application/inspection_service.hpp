@@ -59,6 +59,7 @@ struct RestoreOptions {
     bool dry_run = false;
     std::filesystem::path name_map;
     bool progress = false;
+    bool restore_extended_attributes = false;
 };
 
 struct RestoreReport {

@@ -459,6 +459,7 @@ int run(int argc, char** argv) {
     restore->add_flag("--allow-partial", restore_options.allow_partial, "Allow restoration from a partial snapshot");
     restore->add_flag("--restore-ownership", restore_options.restore_ownership, "Restore recorded POSIX ownership when permitted");
     restore->add_flag("--restore-privileged-bits", restore_options.restore_privileged_bits, "Restore setuid/setgid bits explicitly");
+    restore->add_flag("--restore-xattrs", restore_options.restore_extended_attributes, "Restore recorded POSIX extended attributes");
     restore->add_flag("--sanitize-names", restore_options.sanitize_names, "Escape target names deterministically and write a path map");
     restore->add_flag("--dry-run", restore_options.dry_run, "Validate the manifest and destination plan without writing");
     restore->add_option("--name-map", restore_options.name_map, "Override the NDJSON name-map path");

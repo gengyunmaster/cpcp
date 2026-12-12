@@ -36,6 +36,8 @@ enum class RecordType : std::uint8_t {
     directory = 9,
     symlink = 10,
     ownership = 11,
+    extended_attribute = 12,
+    metadata_warning = 13,
     final_summary = 255,
 };
 

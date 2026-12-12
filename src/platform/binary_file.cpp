@@ -7,12 +7,14 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <linux/fs.h>
@@ -53,6 +55,48 @@ std::string windows_failure(std::string_view operation, const std::filesystem::p
     const auto error = GetLastError();
     return std::string(operation) + " failed for " + path.string()
         + " with Windows error " + std::to_string(error);
+}
+
+constexpr DWORD preserved_windows_attributes =
+    FILE_ATTRIBUTE_READONLY
+    | FILE_ATTRIBUTE_HIDDEN
+    | FILE_ATTRIBUTE_SYSTEM
+    | FILE_ATTRIBUTE_ARCHIVE
+    | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+
+std::pair<std::int64_t, std::uint32_t> unix_time_from_filetime(const FILETIME& time) {
+    ULARGE_INTEGER ticks;
+    ticks.LowPart = time.dwLowDateTime;
+    ticks.HighPart = time.dwHighDateTime;
+    constexpr std::uint64_t epoch_seconds = 11644473600ULL;
+    constexpr std::uint64_t ticks_per_second = 10000000ULL;
+    const auto seconds = ticks.QuadPart / ticks_per_second;
+    return {
+        static_cast<std::int64_t>(seconds) - static_cast<std::int64_t>(epoch_seconds),
+        static_cast<std::uint32_t>((ticks.QuadPart % ticks_per_second) * 100),
+    };
+}
+
+domain::Result<FILETIME> filetime_from_unix(
+    std::int64_t seconds,
+    std::uint32_t nanoseconds
+) {
+    constexpr std::int64_t epoch_seconds = 11644473600LL;
+    constexpr std::uint64_t ticks_per_second = 10000000ULL;
+    if (nanoseconds > 999999999 || seconds < -epoch_seconds
+        || seconds > std::numeric_limits<std::int64_t>::max() - epoch_seconds) {
+        return std::unexpected(Error{ErrorCode::unsupported, "timestamp is outside the NTFS range"});
+    }
+    const auto windows_seconds = static_cast<std::uint64_t>(seconds + epoch_seconds);
+    const auto fractional_ticks = static_cast<std::uint64_t>(nanoseconds / 100);
+    if (windows_seconds > (std::numeric_limits<std::uint64_t>::max() - fractional_ticks) / ticks_per_second) {
+        return std::unexpected(Error{ErrorCode::unsupported, "timestamp is outside the NTFS range"});
+    }
+    const auto ticks = windows_seconds * ticks_per_second + fractional_ticks;
+    FILETIME result{};
+    result.dwLowDateTime = static_cast<DWORD>(ticks & 0xffffffffULL);
+    result.dwHighDateTime = static_cast<DWORD>(ticks >> 32U);
+    return result;
 }
 
 domain::Result<void> validate_regular_handle(HANDLE handle) {
@@ -372,20 +416,20 @@ domain::Result<FileMetadata> BinaryFile::metadata() const {
         return std::unexpected(Error{ErrorCode::permanent_io, "GetFileInformationByHandle failed"});
     }
     metadata.size = static_cast<std::uint64_t>(size.QuadPart);
-    ULARGE_INTEGER ticks;
-    ticks.LowPart = info.ftLastWriteTime.dwLowDateTime;
-    ticks.HighPart = info.ftLastWriteTime.dwHighDateTime;
-    constexpr std::uint64_t epoch_seconds = 11644473600ULL;
-    constexpr std::uint64_t ticks_per_second = 10000000ULL;
-    const auto seconds = ticks.QuadPart / ticks_per_second;
-    metadata.mtime_seconds = static_cast<std::int64_t>(seconds) - static_cast<std::int64_t>(epoch_seconds);
-    metadata.mtime_nanoseconds = static_cast<std::uint32_t>(
-        (ticks.QuadPart % ticks_per_second) * 100
-    );
+    const auto modified = unix_time_from_filetime(info.ftLastWriteTime);
+    metadata.mtime_seconds = modified.first;
+    metadata.mtime_nanoseconds = modified.second;
     metadata.device = info.dwVolumeSerialNumber;
     metadata.inode = static_cast<std::uint64_t>(info.nFileIndexHigh) << 32
         | info.nFileIndexLow;
     metadata.mode = (info.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0444 : 0666;
+    domain::NativeMetadata native;
+    native.has_creation_time = true;
+    const auto created = unix_time_from_filetime(info.ftCreationTime);
+    native.creation_seconds = created.first;
+    native.creation_nanoseconds = created.second;
+    native.attributes = info.dwFileAttributes & preserved_windows_attributes;
+    metadata.native = native;
     return metadata;
 #else
     struct stat status {};
@@ -478,6 +522,218 @@ domain::Result<void> set_ownership(
         return std::unexpected(Error{ErrorCode::usage, "ownership value is out of range"});
     }
     if (lchown(path.c_str(), static_cast<uid_t>(uid), static_cast<gid_t>(gid)) != 0) {
+        return std::unexpected(Error{ErrorCode::permanent_io, native_error(errno)});
+    }
+    return {};
+#endif
+}
+
+domain::Result<std::optional<domain::NativeMetadata>> read_native_metadata(
+    const std::filesystem::path& path
+) {
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
+        return std::unexpected(Error{
+            ErrorCode::permanent_io,
+            windows_failure("GetFileAttributesExW", path),
+        });
+    }
+    domain::NativeMetadata result;
+    result.has_creation_time = true;
+    const auto created = unix_time_from_filetime(data.ftCreationTime);
+    result.creation_seconds = created.first;
+    result.creation_nanoseconds = created.second;
+    result.attributes = data.dwFileAttributes & preserved_windows_attributes;
+    return std::optional<domain::NativeMetadata>{result};
+#else
+    static_cast<void>(path);
+    return std::optional<domain::NativeMetadata>{};
+#endif
+}
+
+domain::Result<void> apply_native_metadata(
+    const std::filesystem::path& path,
+    const domain::NativeMetadata& metadata
+) {
+#ifdef _WIN32
+    if (metadata.has_creation_time) {
+        const auto created = filetime_from_unix(
+            metadata.creation_seconds,
+            metadata.creation_nanoseconds
+        );
+        if (!created) {
+            return std::unexpected(created.error());
+        }
+        HANDLE handle = CreateFileW(
+            path.c_str(),
+            FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            nullptr
+        );
+        if (handle == INVALID_HANDLE_VALUE) {
+            return std::unexpected(Error{
+                ErrorCode::permanent_io,
+                windows_failure("CreateFileW while setting creation time", path),
+            });
+        }
+        const auto succeeded = SetFileTime(handle, &*created, nullptr, nullptr);
+        const auto error = succeeded ? ERROR_SUCCESS : GetLastError();
+        CloseHandle(handle);
+        if (!succeeded) {
+            return std::unexpected(Error{
+                ErrorCode::permanent_io,
+                "SetFileTime failed with error " + std::to_string(error),
+            });
+        }
+    }
+    const auto current = GetFileAttributesW(path.c_str());
+    if (current == INVALID_FILE_ATTRIBUTES) {
+        return std::unexpected(Error{
+            ErrorCode::permanent_io,
+            windows_failure("GetFileAttributesW", path),
+        });
+    }
+    const auto desired = (current & ~preserved_windows_attributes) | metadata.attributes;
+    if (desired != current && !SetFileAttributesW(path.c_str(), desired)) {
+        return std::unexpected(Error{
+            ErrorCode::permanent_io,
+            windows_failure("SetFileAttributesW", path),
+        });
+    }
+    return {};
+#else
+    static_cast<void>(path);
+    static_cast<void>(metadata);
+    return std::unexpected(Error{ErrorCode::unsupported, "native Windows metadata is unavailable on this platform"});
+#endif
+}
+
+domain::Result<domain::ExtendedAttributeReport> read_extended_attributes(
+    const std::filesystem::path& path
+) {
+    domain::ExtendedAttributeReport report;
+#ifdef _WIN32
+    static_cast<void>(path);
+    return report;
+#else
+    constexpr std::size_t list_limit = 1024 * 1024;
+    constexpr std::size_t value_limit = 256 * 1024;
+    constexpr std::size_t attribute_limit = 64;
+    constexpr std::size_t name_limit = 255;
+#ifdef __APPLE__
+    const auto count = listxattr(path.c_str(), nullptr, 0, 0);
+#else
+    const auto count = listxattr(path.c_str(), nullptr, 0);
+#endif
+    if (count < 0) {
+        report.warnings.push_back("could not list extended attributes: " + native_error(errno));
+        return report;
+    }
+    if (count == 0) {
+        return report;
+    }
+    if (static_cast<std::uint64_t>(count) > list_limit) {
+        report.warnings.push_back("extended attribute name list exceeds its limit");
+        return report;
+    }
+    std::string names(static_cast<std::size_t>(count), '\0');
+#ifdef __APPLE__
+    const auto listed = listxattr(path.c_str(), names.data(), names.size(), 0);
+#else
+    const auto listed = listxattr(path.c_str(), names.data(), names.size());
+#endif
+    if (listed < 0) {
+        report.warnings.push_back("could not list extended attributes: " + native_error(errno));
+        return report;
+    }
+    if (listed > count) {
+        report.warnings.push_back("extended attribute name list changed during capture");
+        return report;
+    }
+    names.resize(static_cast<std::size_t>(listed));
+    std::size_t offset = 0;
+    while (offset < names.size()) {
+        const auto end = names.find('\0', offset);
+        const auto length = (end == std::string::npos ? names.size() : end) - offset;
+        const std::string name = names.substr(offset, length);
+        offset += length + 1;
+        if (name.empty()) {
+            continue;
+        }
+        if (report.attributes.size() == attribute_limit) {
+            report.warnings.push_back("extended attribute count exceeds its limit");
+            break;
+        }
+        if (name.size() > name_limit) {
+            report.warnings.push_back("an extended attribute name exceeds its limit");
+            continue;
+        }
+#ifdef __APPLE__
+        const auto size = getxattr(path.c_str(), name.c_str(), nullptr, 0, 0, 0);
+#else
+        const auto size = getxattr(path.c_str(), name.c_str(), nullptr, 0);
+#endif
+        if (size < 0) {
+            report.warnings.push_back("could not read an extended attribute: " + native_error(errno));
+            continue;
+        }
+        if (static_cast<std::uint64_t>(size) > value_limit) {
+            report.warnings.push_back("an extended attribute value exceeds its limit");
+            continue;
+        }
+        domain::Bytes value(static_cast<std::size_t>(size));
+#ifdef __APPLE__
+        const auto read = getxattr(path.c_str(), name.c_str(), value.data(), value.size(), 0, 0);
+#else
+        const auto read = getxattr(path.c_str(), name.c_str(), value.data(), value.size());
+#endif
+        if (read < 0) {
+            report.warnings.push_back("could not read an extended attribute: " + native_error(errno));
+            continue;
+        }
+        if (read != size) {
+            report.warnings.push_back("an extended attribute value changed during capture");
+            continue;
+        }
+        value.resize(static_cast<std::size_t>(read));
+        report.attributes.push_back({std::move(name), std::move(value)});
+    }
+    return report;
+#endif
+}
+
+domain::Result<void> set_extended_attribute(
+    const std::filesystem::path& path,
+    std::string_view name,
+    std::span<const std::byte> value
+) {
+    if (name.empty() || name.size() > 255 || name.find('\0') != std::string_view::npos) {
+        return std::unexpected(Error{ErrorCode::usage, "invalid extended attribute name"});
+    }
+#ifdef _WIN32
+    static_cast<void>(path);
+    static_cast<void>(name);
+    static_cast<void>(value);
+    return std::unexpected(Error{ErrorCode::unsupported, "extended attributes are unavailable on Windows"});
+#else
+    const std::string terminated(name);
+#ifdef __APPLE__
+    const auto result = setxattr(
+        path.c_str(),
+        terminated.c_str(),
+        value.data(),
+        value.size(),
+        0,
+        0
+    );
+#else
+    const auto result = setxattr(path.c_str(), terminated.c_str(), value.data(), value.size(), 0);
+#endif
+    if (result != 0) {
         return std::unexpected(Error{ErrorCode::permanent_io, native_error(errno)});
     }
     return {};

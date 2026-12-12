@@ -69,6 +69,7 @@ domain::Result<repository::SnapshotPathIndex> build_index(
             metadata.mtime_nanoseconds = file->mtime_nanoseconds;
             metadata.mode = file->mode;
             metadata.file_id = file->file_id;
+            metadata.native = file->native;
             path = file->path;
         } else if ((*record)->type == crypto::RecordType::directory) {
             const auto directory = repository::parse_directory(**record);
@@ -85,6 +86,7 @@ domain::Result<repository::SnapshotPathIndex> build_index(
             metadata.mtime_seconds = directory->mtime_seconds;
             metadata.mtime_nanoseconds = directory->mtime_nanoseconds;
             metadata.mode = directory->mode;
+            metadata.native = directory->native;
             path = directory->path;
         } else if ((*record)->type == crypto::RecordType::symlink) {
             const auto link = repository::parse_symlink(**record);
@@ -248,6 +250,7 @@ domain::Result<DiffReport> diff_snapshots(
                 metadata.mtime_nanoseconds = file->mtime_nanoseconds;
                 metadata.mode = file->mode;
                 metadata.file_id = file->file_id;
+            metadata.native = file->native;
                 path = file->path;
             } else if ((*record)->type == crypto::RecordType::directory) {
                 const auto directory = repository::parse_directory(**record);
@@ -265,6 +268,7 @@ domain::Result<DiffReport> diff_snapshots(
                 metadata.mtime_seconds = directory->mtime_seconds;
                 metadata.mtime_nanoseconds = directory->mtime_nanoseconds;
                 metadata.mode = directory->mode;
+            metadata.native = directory->native;
                 path = directory->path;
             } else if ((*record)->type == crypto::RecordType::symlink) {
                 const auto link = repository::parse_symlink(**record);
@@ -309,7 +313,8 @@ domain::Result<DiffReport> diff_snapshots(
             } else if ((*previous)->size != metadata.size
                 || (*previous)->mtime_seconds != metadata.mtime_seconds
                 || (*previous)->mtime_nanoseconds != metadata.mtime_nanoseconds
-                || (*previous)->mode != metadata.mode) {
+                || (*previous)->mode != metadata.mode
+                || (*previous)->native != metadata.native) {
                 event.status = "changed";
                 event.reason = "metadata differs";
             } else {

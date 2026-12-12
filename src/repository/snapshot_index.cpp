@@ -20,7 +20,7 @@ using domain::ErrorCode;
 
 namespace {
 
-constexpr std::size_t record_size = 105;
+constexpr std::size_t record_size = 123;
 constexpr std::size_t run_record_limit = 1024;
 constexpr std::size_t open_run_limit = 32;
 
@@ -137,6 +137,15 @@ Bytes encode_record(
     domain::append_le(record, metadata.device, 8);
     domain::append_le(record, metadata.inode, 8);
     record.insert(record.end(), metadata.file_id.begin(), metadata.file_id.end());
+    record.push_back(static_cast<std::byte>(metadata.native.has_value()));
+    record.push_back(static_cast<std::byte>(metadata.native && metadata.native->has_creation_time));
+    if (metadata.native) {
+        domain::append_le(record, std::bit_cast<std::uint64_t>(metadata.native->creation_seconds), 8);
+        domain::append_le(record, metadata.native->creation_nanoseconds, 4);
+        domain::append_le(record, metadata.native->attributes, 4);
+    } else {
+        record.insert(record.end(), 16, std::byte{0});
+    }
     return record;
 }
 
@@ -156,6 +165,20 @@ SnapshotPathMetadata decode_metadata(std::span<const std::byte, record_size> rec
     metadata.device = domain::read_le(record.subspan(57, 8), 8).value();
     metadata.inode = domain::read_le(record.subspan(65, 8), 8).value();
     std::ranges::copy_n(record.begin() + 73, 32, metadata.file_id.begin());
+    if (std::to_integer<unsigned int>(record[105]) != 0) {
+        domain::NativeMetadata native;
+        native.has_creation_time = std::to_integer<unsigned int>(record[106]) != 0;
+        native.creation_seconds = std::bit_cast<std::int64_t>(
+            domain::read_le(record.subspan(107, 8), 8).value()
+        );
+        native.creation_nanoseconds = static_cast<std::uint32_t>(
+            domain::read_le(record.subspan(115, 4), 4).value()
+        );
+        native.attributes = static_cast<std::uint32_t>(
+            domain::read_le(record.subspan(119, 4), 4).value()
+        );
+        metadata.native = native;
+    }
     return metadata;
 }
 

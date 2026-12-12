@@ -15,6 +15,7 @@
 #include <iostream>
 #include <iterator>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -175,16 +176,21 @@ SnapshotPathMetadata directory_metadata(const std::filesystem::path& path) {
         time.time_since_epoch()
     );
     const auto seconds = std::chrono::floor<std::chrono::seconds>(nanoseconds);
-    SnapshotPathMetadata metadata;
-    metadata.type = SnapshotEntryType::directory;
-    metadata.mtime_seconds = seconds.count();
-    metadata.mtime_nanoseconds = static_cast<std::uint32_t>(
+    SnapshotPathMetadata result;
+    result.type = SnapshotEntryType::directory;
+    result.mtime_seconds = seconds.count();
+    result.mtime_nanoseconds = static_cast<std::uint32_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(nanoseconds - seconds).count()
     );
-    metadata.mode = static_cast<std::uint32_t>(
+    result.mode = static_cast<std::uint32_t>(
         std::filesystem::status(path).permissions()
     );
-    return metadata;
+    auto native = platform::read_native_metadata(path);
+    if (!native) {
+        throw std::invalid_argument(native.error().message);
+    }
+    result.native = *native;
+    return result;
 }
 
 SnapshotPathMetadata file_metadata(
@@ -243,7 +249,8 @@ bool metadata_matches(
     return source.type == snapshot.type
         && source.size == snapshot.size
         && source.mtime_seconds == snapshot.mtime_seconds
-        && source.mtime_nanoseconds == snapshot.mtime_nanoseconds;
+        && source.mtime_nanoseconds == snapshot.mtime_nanoseconds
+        && source.native == snapshot.native;
 }
 
 bool same_identity(const platform::FileMetadata& left, const platform::FileMetadata& right) {
@@ -252,7 +259,8 @@ bool same_identity(const platform::FileMetadata& left, const platform::FileMetad
         && left.mtime_nanoseconds == right.mtime_nanoseconds
         && left.device == right.device
         && left.inode == right.inode
-        && left.mode == right.mode;
+        && left.mode == right.mode
+        && left.native == right.native;
 }
 
 domain::Result<std::size_t> read_chunk(
@@ -420,6 +428,7 @@ domain::Result<CheckReport> check_backup(
                 metadata.mtime_nanoseconds = file->mtime_nanoseconds;
                 metadata.mode = file->mode;
                 metadata.file_id = file->file_id;
+                metadata.native = file->native;
                 const auto added = snapshot_index->add(root.uuid, file->path, metadata);
                 if (!added) {
                     return std::unexpected(added.error());
@@ -436,6 +445,7 @@ domain::Result<CheckReport> check_backup(
                 metadata.mtime_seconds = directory->mtime_seconds;
                 metadata.mtime_nanoseconds = directory->mtime_nanoseconds;
                 metadata.mode = directory->mode;
+                metadata.native = directory->native;
                 const auto added = snapshot_index->add(root.uuid, directory->path, metadata);
                 if (!added) {
                     return std::unexpected(added.error());

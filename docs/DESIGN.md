@@ -806,15 +806,17 @@ cpcp does not promise universal metadata preservation. Filesystem metadata diffe
 | File size | Required and authenticated through the manifest |
 | Modification time | Store with available precision and restore on all supported platforms |
 | POSIX permission bits | Record on POSIX; restore where permitted; do not pretend equivalent Windows semantics exist |
-| Windows read-only attribute | Record and restore on Windows; report cross-platform mapping limitations |
-| UID, GID, and ownership names | Optional recorded fields; restoration may require elevated privileges and is not part of the baseline promise |
+| Windows native attributes | Record and restore READONLY, HIDDEN, SYSTEM, ARCHIVE, and NOT_CONTENT_INDEXED through an optional authenticated `native` field; other flags are excluded from the generic guarantee |
+| UID and GID | Recorded for regular files on POSIX; restoration may require elevated privileges and is not part of the baseline promise; ownership names are not resolved or recorded |
 | Access time | Not part of the default assurance level because reading during backup may itself change it |
-| Birth time | Not captured in the current record schema; a future optional field requires versioned interoperability tests |
+| Creation and birth time | Windows creation time is recorded and restored; POSIX birth-time capture/restoration is not generally available or claimed |
 | Change time | Diagnostic metadata only; not generally restorable |
-| ACLs and extended attributes | Later platform-specific work with explicit warnings |
+| ACLs and extended attributes | POSIX xattrs are captured with bounded binary records and restored only by `--restore-xattrs`; ACLs and platform-specific security descriptors are not comprehensively preserved |
 | Hard-link identity | Later work; identical content may still be deduplicated without restoring hard-link topology |
-| Symbolic links | Not followed initially; explicit backup and restore support comes after regular files are stable |
+| Symbolic links | Captured without following targets; supported no-follow timestamps are restored where available |
 | NTFS alternate data streams, macOS resource forks, sparse layout | Later work; file content support must not be conflated with preserving these features |
+
+Optional `native` objects and bounded xattr records are authenticated in the encrypted manifest and retained through journal replay and parent-descriptor reuse. Xattr names and values use hexadecimal encoding; at most 64 attributes per entry, 255-byte names, and 256 KiB values are accepted. Unsupported, oversized, changing, or unreadable attributes produce authenticated metadata-warning records and statistics rather than silent loss. Restore applies native fields where supported, while xattrs require explicit `--restore-xattrs`. Neither mechanism claims comprehensive ACL, alternate-stream, resource-fork, sparse-layout, or hard-link preservation.
 
 Temporary restored files start with the most restrictive practical permissions. The process umask may further restrict initial creation but is never used to compute the stored mode; cpcp applies the final supported mode explicitly after content verification. Directory modes are finalized after their children.
 

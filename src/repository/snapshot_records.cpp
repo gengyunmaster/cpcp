@@ -141,6 +141,9 @@ SnapshotStats parse_stats(const json& object) {
     if (object.contains("prior_evidence_objects")) {
         stats.prior_evidence_objects = require_uint_string(object, "prior_evidence_objects");
     }
+    if (object.contains("metadata_warnings")) {
+        stats.metadata_warnings = require_uint_string(object, "metadata_warnings");
+    }
     stats.chunk_set_commitment = require_hex<32>(object, "chunk_set_commitment");
     if (object.contains("selection")) {
         const auto& selection = object.at("selection");
@@ -150,6 +153,53 @@ SnapshotStats parse_stats(const json& object) {
         };
     }
     return stats;
+}
+
+std::optional<domain::NativeMetadata> parse_native_metadata(const json& document) {
+    if (!document.contains("native") || document.at("native").is_null()) {
+        return std::nullopt;
+    }
+    const auto& native = document.at("native");
+    if (!native.is_object()) {
+        throw std::invalid_argument("native metadata must be an object");
+    }
+    domain::NativeMetadata result;
+    result.attributes = require_uint<std::uint32_t>(native, "attributes");
+    if (!native.at("created_at").is_null()) {
+        result.has_creation_time = true;
+        const auto& created = native.at("created_at");
+        result.creation_seconds = require_int_string(created, "seconds");
+        result.creation_nanoseconds = require_nanoseconds(created);
+    }
+    return result;
+}
+
+int hex_digit(char value) {
+    if (value >= '0' && value <= '9') {
+        return value - '0';
+    }
+    if (value >= 'a' && value <= 'f') {
+        return value - 'a' + 10;
+    }
+    if (value >= 'A' && value <= 'F') {
+        return value - 'A' + 10;
+    }
+    throw std::invalid_argument("invalid hexadecimal metadata value");
+}
+
+domain::Bytes decode_hex_metadata(const json& object, std::string_view key) {
+    const auto text = require_string(object, key);
+    if (text.size() % 2 != 0) {
+        throw std::invalid_argument("hexadecimal metadata has an odd length");
+    }
+    domain::Bytes result;
+    result.reserve(text.size() / 2);
+    for (std::size_t index = 0; index < text.size(); index += 2) {
+        const auto high = hex_digit(text[index]);
+        const auto low = hex_digit(text[index + 1]);
+        result.push_back(static_cast<std::byte>((high << 4) | low));
+    }
+    return result;
 }
 
 }
@@ -234,13 +284,16 @@ domain::Result<DirectoryInfo> parse_directory(const storage::SpoolRecord& record
     try {
         const auto document = parse_document(record, "cpcp.directory.v1");
         const auto& mtime = document.at("mtime");
-        return DirectoryInfo{
+        DirectoryInfo result{
             require_uint<std::uint32_t>(document, "root"),
             require_string(document, "path"),
             require_int_string(mtime, "seconds"),
             require_nanoseconds(mtime),
             require_uint<std::uint32_t>(document, "mode"),
+            std::nullopt,
         };
+        result.native = parse_native_metadata(document);
+        return result;
     } catch (const std::exception& error) {
         return std::unexpected(Error{ErrorCode::integrity, error.what()});
     }
@@ -278,11 +331,57 @@ domain::Result<OwnershipInfo> parse_ownership(const storage::SpoolRecord& record
     }
 }
 
+domain::Result<ExtendedAttributeInfo> parse_extended_attribute(
+    const storage::SpoolRecord& record
+) {
+    try {
+        const auto document = parse_document(record, "cpcp.xattr.v1");
+        const auto encoded_name = decode_hex_metadata(document, "name");
+        if (encoded_name.empty() || encoded_name.size() > 255) {
+            throw std::invalid_argument("extended attribute name is empty or too long");
+        }
+        std::string name;
+        name.reserve(encoded_name.size());
+        for (const auto value : encoded_name) {
+            const auto character = std::to_integer<unsigned int>(value);
+            if (character == 0) {
+                throw std::invalid_argument("extended attribute name contains NUL");
+            }
+            name.push_back(static_cast<char>(character));
+        }
+        auto value = decode_hex_metadata(document, "value");
+        if (value.size() > 256 * 1024) {
+            throw std::invalid_argument("extended attribute value exceeds its limit");
+        }
+        return ExtendedAttributeInfo{
+            require_uint<std::uint32_t>(document, "root"),
+            require_string(document, "path"),
+            std::move(name),
+            std::move(value),
+        };
+    } catch (const std::exception& error) {
+        return std::unexpected(Error{ErrorCode::integrity, error.what()});
+    }
+}
+
+domain::Result<MetadataWarningInfo> parse_metadata_warning(const storage::SpoolRecord& record) {
+    try {
+        const auto document = parse_document(record, "cpcp.metadata-warning.v1");
+        return MetadataWarningInfo{
+            require_uint<std::uint32_t>(document, "root"),
+            require_string(document, "path"),
+            require_string(document, "reason"),
+        };
+    } catch (const std::exception& error) {
+        return std::unexpected(Error{ErrorCode::integrity, error.what()});
+    }
+}
+
 domain::Result<FileInfo> parse_file_header(const storage::SpoolRecord& record) {
     try {
         const auto document = parse_document(record, "cpcp.file.v1");
         const auto& mtime = document.at("mtime");
-        return FileInfo{
+        FileInfo result{
             require_uint_string(document, "sequence"),
             require_uint<std::uint32_t>(document, "root"),
             require_string(document, "path"),
@@ -292,7 +391,10 @@ domain::Result<FileInfo> parse_file_header(const storage::SpoolRecord& record) {
             require_int_string(mtime, "seconds"),
             require_nanoseconds(mtime),
             require_uint<std::uint32_t>(document, "mode"),
+            std::nullopt,
         };
+        result.native = parse_native_metadata(document);
+        return result;
     } catch (const std::exception& error) {
         return std::unexpected(Error{ErrorCode::integrity, error.what()});
     }

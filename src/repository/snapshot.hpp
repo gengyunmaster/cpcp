@@ -2,6 +2,7 @@
 
 #include "repository/config.hpp"
 #include "domain/compression.hpp"
+#include "domain/metadata.hpp"
 #include "storage/session_spool.hpp"
 
 #include <cstdint>
@@ -27,6 +28,7 @@ struct DirectoryInfo {
     std::int64_t mtime_seconds;
     std::uint32_t mtime_nanoseconds;
     std::uint32_t mode;
+    std::optional<domain::NativeMetadata> native;
 };
 
 struct SymlinkInfo {
@@ -56,6 +58,7 @@ struct FileInfo {
     std::int64_t mtime_seconds;
     std::uint32_t mtime_nanoseconds;
     std::uint32_t mode;
+    std::optional<domain::NativeMetadata> native;
 };
 
 struct ChunkBatch {
@@ -80,6 +83,23 @@ struct FailureInfo {
     std::uint32_t root;
     std::string path;
     std::string reason;
+};
+
+struct ExtendedAttributeInfo {
+    std::uint32_t root;
+    std::string path;
+    std::string name;
+    domain::Bytes value;
+
+    bool operator==(const ExtendedAttributeInfo&) const = default;
+};
+
+struct MetadataWarningInfo {
+    std::uint32_t root;
+    std::string path;
+    std::string reason;
+
+    bool operator==(const MetadataWarningInfo&) const = default;
 };
 
 struct SelectionPolicy {
@@ -107,6 +127,7 @@ struct SnapshotStats {
     std::uint64_t prior_evidence_objects = 0;
     crypto::Digest chunk_set_commitment{};
     std::optional<SelectionStats> selection;
+    std::uint64_t metadata_warnings = 0;
 };
 
 struct SnapshotSummary {
@@ -175,6 +196,8 @@ public:
     domain::Result<void> append_directory(const DirectoryInfo& directory);
     domain::Result<void> append_symlink(const SymlinkInfo& symlink);
     domain::Result<void> append_ownership(const OwnershipInfo& ownership);
+    domain::Result<void> append_extended_attribute(const ExtendedAttributeInfo& attribute);
+    domain::Result<void> append_metadata_warning(const MetadataWarningInfo& warning);
     domain::Result<void> append_file_header(const FileInfo& file);
     domain::Result<void> append_chunk_batch(const ChunkBatch& batch);
     domain::Result<void> append_file_end(const FileEnd& end);
@@ -270,6 +293,8 @@ domain::Result<RootInfo> parse_root(const storage::SpoolRecord& record);
 domain::Result<DirectoryInfo> parse_directory(const storage::SpoolRecord& record);
 domain::Result<SymlinkInfo> parse_symlink(const storage::SpoolRecord& record);
 domain::Result<OwnershipInfo> parse_ownership(const storage::SpoolRecord& record);
+domain::Result<ExtendedAttributeInfo> parse_extended_attribute(const storage::SpoolRecord& record);
+domain::Result<MetadataWarningInfo> parse_metadata_warning(const storage::SpoolRecord& record);
 domain::Result<FileInfo> parse_file_header(const storage::SpoolRecord& record);
 domain::Result<ChunkBatch> parse_chunk_batch(const storage::SpoolRecord& record);
 domain::Result<FileEnd> parse_file_end(const storage::SpoolRecord& record);

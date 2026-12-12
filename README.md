@@ -14,6 +14,7 @@ The current implementation provides authenticated repository configuration, encr
 - Bounded `--jobs` compression workers with single-owner repository and journal state
 - Throttled TTY progress on stderr with stage, files, bytes, and throughput; disabled by `--quiet`, CI, redirection, and structured output
 - Symbolic-link capture and restore, recorded ownership, and explicit privileged-bit controls
+- Bounded POSIX extended attributes with opt-in `--restore-xattrs`, plus selected Windows creation-time and native-attribute preservation
 - Second-level file identities and streaming continuation records
 - Encrypted snapshot streams, authenticated summaries, and bounded external chunk-set commitments
 - Deduplicated `backup add` with source mutation detection and unsupported-entry policies

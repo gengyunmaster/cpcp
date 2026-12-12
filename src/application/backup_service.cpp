@@ -100,6 +100,13 @@ domain::CompressionOptions effective_compression(
     return fallback;
 }
 
+struct ExtendedMetadataRecords {
+    std::vector<repository::ExtendedAttributeInfo> attributes;
+    std::vector<repository::MetadataWarningInfo> warnings;
+
+    bool operator==(const ExtendedMetadataRecords&) const = default;
+};
+
 struct ActiveFile {
     FileInfo info;
     platform::FileMetadata source;
@@ -110,6 +117,7 @@ struct ActiveFile {
     std::uint64_t next_batch = 0;
     std::uint64_t new_chunks = 0;
     std::uint64_t deduplicated_chunks = 0;
+    ExtendedMetadataRecords extended_metadata;
 };
 
 std::string hex(const domain::Uuid& value) {
@@ -131,6 +139,19 @@ json root_json(const RootInfo& root) {
     };
 }
 
+json native_json(const std::optional<domain::NativeMetadata>& native) {
+    if (!native) {
+        return nullptr;
+    }
+    return {
+        {"attributes", native->attributes},
+        {"created_at", native->has_creation_time
+            ? json{{"seconds", std::to_string(native->creation_seconds)},
+                {"nanoseconds", native->creation_nanoseconds}}
+            : json(nullptr)},
+    };
+}
+
 json file_json(const FileInfo& file) {
     return {
         {"schema", "cpcp.file.v1"},
@@ -145,6 +166,7 @@ json file_json(const FileInfo& file) {
             {"nanoseconds", file.mtime_nanoseconds},
         }},
         {"mode", file.mode},
+        {"native", native_json(file.native)},
     };
 }
 
@@ -156,6 +178,7 @@ json source_json(const platform::FileMetadata& source) {
         {"device", std::to_string(source.device)},
         {"inode", std::to_string(source.inode)},
         {"mode", source.mode},
+        {"native", native_json(source.native)},
     };
 }
 
@@ -297,6 +320,25 @@ domain::Result<FileInfo> parse_file(const json& payload) {
     });
 }
 
+std::optional<domain::NativeMetadata> parse_native_metadata(const json& payload) {
+    if (!payload.contains("native") || payload.at("native").is_null()) {
+        return std::nullopt;
+    }
+    const auto& encoded = payload.at("native");
+    domain::NativeMetadata native;
+    native.attributes = domain::json_unsigned_as<std::uint32_t>(encoded.at("attributes")).value();
+    if (!encoded.at("created_at").is_null()) {
+        const auto& created = encoded.at("created_at");
+        native.has_creation_time = true;
+        native.creation_seconds = domain::json_signed_string(created.at("seconds")).value();
+        native.creation_nanoseconds = domain::json_unsigned_as<std::uint32_t>(created.at("nanoseconds")).value();
+        if (native.creation_nanoseconds > 999999999) {
+            throw std::invalid_argument("native creation timestamp is invalid");
+        }
+    }
+    return native;
+}
+
 domain::Result<platform::FileMetadata> parse_source(const json& payload) {
     try {
         platform::FileMetadata source;
@@ -313,6 +355,7 @@ domain::Result<platform::FileMetadata> parse_source(const json& payload) {
         source.device = *device;
         source.inode = *inode;
         source.mode = payload.at("mode").get<std::uint32_t>();
+        source.native = parse_native_metadata(payload);
         return source;
     } catch (const std::exception& error) {
         return std::unexpected(Error{ErrorCode::integrity, error.what()});
@@ -345,6 +388,95 @@ json chunks_json(const ChunkBatch& batch) {
         {"batch", std::to_string(batch.batch)},
         {"chunks", chunks},
     };
+}
+
+ExtendedMetadataRecords make_extended_metadata(
+    std::uint32_t root,
+    const std::string& path,
+    const domain::ExtendedAttributeReport& report
+) {
+    ExtendedMetadataRecords records;
+    for (const auto& attribute : report.attributes) {
+        records.attributes.push_back({root, path, attribute.name, attribute.value});
+    }
+    for (const auto& warning : report.warnings) {
+        records.warnings.push_back({root, path, warning});
+    }
+    return records;
+}
+
+json extended_metadata_json(const ExtendedMetadataRecords& records) {
+    auto attributes = json::array();
+    for (const auto& attribute : records.attributes) {
+        attributes.push_back({
+            {"schema", "cpcp.xattr.v1"},
+            {"root", attribute.root},
+            {"path", attribute.path},
+            {"name", domain::hex_encode(std::as_bytes(std::span(attribute.name)))},
+            {"value", domain::hex_encode(attribute.value)},
+        });
+    }
+    auto warnings = json::array();
+    for (const auto& warning : records.warnings) {
+        warnings.push_back({
+            {"schema", "cpcp.metadata-warning.v1"},
+            {"root", warning.root},
+            {"path", warning.path},
+            {"reason", warning.reason},
+        });
+    }
+    return {{"attributes", std::move(attributes)}, {"warnings", std::move(warnings)}};
+}
+
+domain::Result<ExtendedMetadataRecords> parse_extended_metadata(const json& payload) {
+    if (!payload.contains("extended_metadata")) {
+        return ExtendedMetadataRecords{};
+    }
+    const auto& encoded = payload.at("extended_metadata");
+    ExtendedMetadataRecords records;
+    try {
+        for (const auto& item : encoded.at("attributes")) {
+            const auto text = item.dump();
+            const auto bytes = std::as_bytes(std::span(text));
+            auto attribute = repository::parse_extended_attribute(storage::SpoolRecord{
+                crypto::RecordType::extended_attribute,
+                domain::Bytes(bytes.begin(), bytes.end()),
+            });
+            if (!attribute) {
+                return std::unexpected(attribute.error());
+            }
+            records.attributes.push_back(std::move(*attribute));
+        }
+        for (const auto& item : encoded.at("warnings")) {
+            const auto text = item.dump();
+            const auto bytes = std::as_bytes(std::span(text));
+            auto warning = repository::parse_metadata_warning(storage::SpoolRecord{
+                crypto::RecordType::metadata_warning,
+                domain::Bytes(bytes.begin(), bytes.end()),
+            });
+            if (!warning) {
+                return std::unexpected(warning.error());
+            }
+            records.warnings.push_back(std::move(*warning));
+        }
+    } catch (const std::exception& error) {
+        return std::unexpected(Error{ErrorCode::integrity, error.what()});
+    }
+    return records;
+}
+
+domain::Result<void> capture_extended_metadata(
+    ActiveFile& active,
+    const RootInfo& root,
+    const std::string& path,
+    const std::filesystem::path& native_path
+) {
+    const auto report = platform::read_extended_attributes(native_path);
+    if (!report) {
+        return std::unexpected(report.error());
+    }
+    active.extended_metadata = make_extended_metadata(root.index, path, *report);
+    return {};
 }
 
 bool valid_utf8(std::string_view input) {
@@ -470,13 +602,20 @@ DirectoryInfo directory_info(std::uint32_t root, std::string path, const std::fi
     const auto time = std::filesystem::file_time_type::clock::to_sys(std::filesystem::last_write_time(native));
     const auto nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch());
     const auto seconds = std::chrono::floor<std::chrono::seconds>(nanoseconds);
-    return DirectoryInfo{
+    DirectoryInfo result{
         root,
         std::move(path),
         seconds.count(),
         static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(nanoseconds - seconds).count()),
         static_cast<std::uint32_t>(std::filesystem::status(native).permissions()),
+        std::nullopt,
     };
+    auto native_metadata = platform::read_native_metadata(native);
+    if (!native_metadata) {
+        throw std::invalid_argument(native_metadata.error().message);
+    }
+    result.native = *native_metadata;
+    return result;
 }
 
 repository::SymlinkInfo symlink_info(
@@ -524,7 +663,8 @@ bool same_identity(const platform::FileMetadata& left, const platform::FileMetad
         && left.mtime_nanoseconds == right.mtime_nanoseconds
         && left.device == right.device
         && left.inode == right.inode
-        && left.mode == right.mode;
+        && left.mode == right.mode
+        && left.native == right.native;
 }
 
 domain::Result<std::size_t> read_chunk(platform::BinaryFile& file, std::span<std::byte> output) {
@@ -616,6 +756,7 @@ domain::Result<void> add_base_evidence(
             metadata.mode = file->mode;
             metadata.inode = file->sequence;
             metadata.file_id = file->file_id;
+            metadata.native = file->native;
             const auto added = files->add(root->uuid, file->path, metadata);
             if (!added) {
                 return std::unexpected(added.error());
@@ -657,6 +798,13 @@ domain::Result<void> add_base_evidence(
                 if (!appended) {
                     return appended;
                 }
+            }
+        } else if (((*record)->type == crypto::RecordType::extended_attribute
+                || (*record)->type == crypto::RecordType::metadata_warning)
+            && descriptors) {
+            const auto appended = descriptors->append((*record)->type, (*record)->plaintext);
+            if (!appended) {
+                return appended;
             }
         } else if ((*record)->type == crypto::RecordType::ownership && descriptors) {
             const auto appended = descriptors->append(crypto::RecordType::ownership, (*record)->plaintext);
@@ -731,6 +879,26 @@ struct Runtime {
     ProgressReporter progress;
     std::uint64_t progress_bytes = 0;
 };
+
+domain::Result<void> append_extended_metadata(
+    Runtime& runtime,
+    const ExtendedMetadataRecords& records
+) {
+    for (const auto& attribute : records.attributes) {
+        const auto appended = runtime.writer.append_extended_attribute(attribute);
+        if (!appended) {
+            return appended;
+        }
+    }
+    for (const auto& warning : records.warnings) {
+        const auto appended = runtime.writer.append_metadata_warning(warning);
+        if (!appended) {
+            return appended;
+        }
+        ++runtime.stats.metadata_warnings;
+    }
+    return {};
+}
 
 domain::Result<void> record_policy_skip(
     Runtime& runtime,
@@ -808,7 +976,8 @@ domain::Result<bool> reuse_parent_file(
         || before->size != (*previous)->size
         || before->mtime_seconds != (*previous)->mtime_seconds
         || before->mtime_nanoseconds != (*previous)->mtime_nanoseconds
-        || before->mode != (*previous)->mode) {
+        || before->mode != (*previous)->mode
+        || before->native != (*previous)->native) {
         return false;
     }
 
@@ -821,6 +990,7 @@ domain::Result<bool> reuse_parent_file(
     info.mtime_seconds = (*previous)->mtime_seconds;
     info.mtime_nanoseconds = (*previous)->mtime_nanoseconds;
     info.mode = (*previous)->mode;
+    info.native = (*previous)->native;
     info.chunk_count = info.size / runtime.config.chunk_size
         + (info.size % runtime.config.chunk_size == 0 ? 0 : 1);
     storage::SessionSpoolReader preflight;
@@ -898,6 +1068,7 @@ domain::Result<bool> reuse_parent_file(
     }
     std::uint64_t chunk_count = 0;
     std::optional<repository::OwnershipInfo> ownership;
+    ExtendedMetadataRecords extended;
     while (true) {
         auto record = parent_descriptors.next();
         if (!record) {
@@ -905,6 +1076,22 @@ domain::Result<bool> reuse_parent_file(
         }
         if (!record->has_value()) {
             break;
+        }
+        if ((*record)->type == crypto::RecordType::extended_attribute) {
+            auto attribute = repository::parse_extended_attribute(**record);
+            if (!attribute) {
+                return std::unexpected(attribute.error());
+            }
+            extended.attributes.push_back(std::move(*attribute));
+            continue;
+        }
+        if ((*record)->type == crypto::RecordType::metadata_warning) {
+            auto warning = repository::parse_metadata_warning(**record);
+            if (!warning) {
+                return std::unexpected(warning.error());
+            }
+            extended.warnings.push_back(std::move(*warning));
+            continue;
         }
         if ((*record)->type == crypto::RecordType::ownership) {
             const auto parsed = repository::parse_ownership(**record);
@@ -955,6 +1142,10 @@ domain::Result<bool> reuse_parent_file(
     if (!appended) {
         return std::unexpected(appended.error());
     }
+    const auto extended_written = append_extended_metadata(runtime, extended);
+    if (!extended_written) {
+        return std::unexpected(extended_written.error());
+    }
     if (ownership) {
         const auto appended_ownership = runtime.writer.append_ownership(*ownership);
         if (!appended_ownership) {
@@ -968,6 +1159,7 @@ domain::Result<bool> reuse_parent_file(
         {"ownership", ownership
             ? json{{"uid", ownership->uid}, {"gid", ownership->gid}, {"mode", ownership->mode}}
             : json(nullptr)},
+        {"extended_metadata", extended_metadata_json(extended)},
         {"new_chunks", 0},
         {"deduplicated_chunks", chunk_count},
     }, true);
@@ -1226,6 +1418,11 @@ domain::Result<void> capture_file(
     active->info.mtime_seconds = before.mtime_seconds;
     active->info.mtime_nanoseconds = before.mtime_nanoseconds;
     active->info.mode = before.mode;
+    active->info.native = before.native;
+    const auto extended = capture_extended_metadata(*active, root, relative, native_path);
+    if (!extended) {
+        return std::unexpected(extended.error());
+    }
 
     const auto completed = runtime.journal.append(JournalRecordType::file_complete, {
         {"file", file_json(active->info)},
@@ -1234,6 +1431,7 @@ domain::Result<void> capture_file(
         {"ownership", before.has_ownership
             ? json{{"uid", before.uid}, {"gid", before.gid}, {"mode", before.mode}}
             : json(nullptr)},
+        {"extended_metadata", extended_metadata_json(active->extended_metadata)},
         {"new_chunks", active->new_chunks},
         {"deduplicated_chunks", active->deduplicated_chunks},
     }, true);
@@ -1277,6 +1475,10 @@ domain::Result<void> capture_file(
     appended = runtime.writer.append_file_end(FileEnd{sequence, active->info.chunk_count, *file_id});
     if (!appended) {
         return appended;
+    }
+    const auto extended_written = append_extended_metadata(runtime, active->extended_metadata);
+    if (!extended_written) {
+        return std::unexpected(extended_written.error());
     }
     if (before.has_ownership) {
         const auto ownership = runtime.writer.append_ownership(repository::OwnershipInfo{
@@ -1408,11 +1610,20 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
             if (!appended) {
                 return appended;
             }
+            const auto extended = parse_extended_metadata(record.payload);
+            if (!extended) {
+                return std::unexpected(extended.error());
+            }
+            const auto extended_written = append_extended_metadata(runtime, *extended);
+            if (!extended_written) {
+                return std::unexpected(extended_written.error());
+            }
             repository::SnapshotPathMetadata metadata;
             metadata.type = repository::SnapshotEntryType::directory;
             metadata.mtime_seconds = directory->mtime_seconds;
             metadata.mtime_nanoseconds = directory->mtime_nanoseconds;
             metadata.mode = directory->mode;
+            metadata.native = directory->native;
             const auto added = runtime.processed.add((*root)->uuid, directory->path, metadata);
             if (!added) {
                 return added;
@@ -1530,6 +1741,14 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
             if (!appended) {
                 return appended;
             }
+            const auto extended = parse_extended_metadata(record.payload);
+            if (!extended) {
+                return std::unexpected(extended.error());
+            }
+            const auto extended_written = append_extended_metadata(runtime, *extended);
+            if (!extended_written) {
+                return std::unexpected(extended_written.error());
+            }
             if (record.payload.contains("ownership") && !record.payload.at("ownership").is_null()) {
                 const auto& ownership = record.payload.at("ownership");
                 const auto appended_ownership = runtime.writer.append_ownership(repository::OwnershipInfo{
@@ -1550,6 +1769,7 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
             metadata.mtime_nanoseconds = file->mtime_nanoseconds;
             metadata.mode = file->mode;
             metadata.file_id = file->file_id;
+            metadata.native = file->native;
             const auto source = parse_source(record.payload.at("source"));
             if (!source) {
                 return std::unexpected(source.error());
@@ -1730,9 +1950,18 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
                     iterator.disable_recursion_pending();
                 } else {
                     const auto directory = directory_info(root.index, relative, entry.path());
+                    const auto extended_report = platform::read_extended_attributes(entry.path());
+                    if (!extended_report) {
+                        return std::unexpected(extended_report.error());
+                    }
+                    const auto extended = make_extended_metadata(root.index, relative, *extended_report);
                     const auto appended = runtime.writer.append_directory(directory);
                     if (!appended) {
                         return std::unexpected(appended.error());
+                    }
+                    const auto extended_written = append_extended_metadata(runtime, extended);
+                    if (!extended_written) {
+                        return std::unexpected(extended_written.error());
                     }
                     const auto journaled = runtime.journal.append(JournalRecordType::directory, {
                         {"schema", "cpcp.directory.v1"},
@@ -1740,6 +1969,8 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
                         {"path", directory.path},
                         {"mtime", {{"seconds", std::to_string(directory.mtime_seconds)}, {"nanoseconds", directory.mtime_nanoseconds}}},
                         {"mode", directory.mode},
+                        {"native", native_json(directory.native)},
+                        {"extended_metadata", extended_metadata_json(extended)},
                     }, true);
                     if (!journaled) {
                         return std::unexpected(journaled.error());

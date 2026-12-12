@@ -1336,6 +1336,10 @@ domain::Result<BrowseReport> browse_snapshot(
     if (options.glob.size() > 512) {
         return std::unexpected(Error{ErrorCode::usage, "snapshot find pattern is too long"});
     }
+    if (options.entry_type && *options.entry_type != "file"
+        && *options.entry_type != "directory" && *options.entry_type != "symlink") {
+        return std::unexpected(Error{ErrorCode::usage, "invalid snapshot entry type"});
+    }
 
     auto unlocked = repository::load_config(repository, password);
     if (!unlocked) {
@@ -1407,6 +1411,9 @@ domain::Result<BrowseReport> browse_snapshot(
 
     std::uint64_t matches = 0;
     const auto emit = [&](SnapshotEntry entry) -> domain::Result<void> {
+        if (options.entry_type && entry.type != *options.entry_type) {
+            return {};
+        }
         if (options.root && entry.root != *options.root) {
             return {};
         }

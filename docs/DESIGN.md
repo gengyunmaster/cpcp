@@ -930,6 +930,7 @@ cpcp snapshot list --json
 cpcp snapshot show 7
 cpcp snapshot ls 7 --root index:0
 cpcp snapshot find 7 '*.jpg' --ndjson
+cpcp snapshot find 7 '*keyword*' --type file --ndjson
 cpcp snapshot diff 6 7 --json
 
 # Restore without implicit overwriting or partial-snapshot fallback
@@ -988,7 +989,7 @@ Every machine-readable document includes a schema identifier such as:
 
 Schemas, field meanings, exit codes, and stream behavior are compatibility contracts. Progress never appears in stdout. Sensitive source paths may appear in requested check reports, but passwords, key material, and secret-bearing configuration values never do.
 
-Commands with potentially unbounded per-file results support `--ndjson`. Each line is an independent versioned JSON value; a header identifies the operation, entry lines carry results, and a final summary is emitted only on completion. Consumers must use the process exit code and final summary rather than treating an interrupted NDJSON prefix as a complete report. `--json` remains the bounded single-document interface and must fail with guidance to use `--ndjson` rather than allocate an unbounded report DOM. The initial snapshot-entry document limit is 4096 entries. `snapshot ls` filters by an optional root and path prefix; `snapshot find` additionally matches the complete root-relative path with `*` and `?` glob wildcards, where `*` may cross directory separators. Both fully authenticate the selected manifest before emitting an entry.
+Commands with potentially unbounded per-file results support `--ndjson`. Each line is an independent versioned JSON value; a header identifies the operation, entry lines carry results, and a final summary is emitted only on completion. Consumers must use the process exit code and final summary rather than treating an interrupted NDJSON prefix as a complete report. `--json` remains the bounded single-document interface and must fail with guidance to use `--ndjson` rather than allocate an unbounded report DOM. The initial snapshot-entry document limit is 4096 entries. `snapshot ls` filters by an optional root and path prefix; `snapshot find` additionally matches the complete root-relative path with `*` and `?` glob wildcards, where `*` may cross directory separators. Both fully authenticate the selected manifest before emitting an entry. `snapshot find --type file|directory|symlink` additionally restricts results to the requested entry type; reports record the filter as `entry_type`.
 
 JSON consumers differ in integer precision. Signed and unsigned 64-bit values such as byte sizes, offsets, timestamp seconds, and large counters are represented as canonical decimal strings in public JSON and NDJSON schemas unless a field is explicitly constrained to the exact safe-integer range. This avoids JavaScript precision loss beyond 2^53.
 

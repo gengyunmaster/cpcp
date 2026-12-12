@@ -38,6 +38,7 @@ struct BrowseOptions {
     std::optional<std::string> root_label;
     std::string path_prefix;
     std::string glob;
+    std::optional<std::string> entry_type;
 };
 
 struct RestoreOptions {

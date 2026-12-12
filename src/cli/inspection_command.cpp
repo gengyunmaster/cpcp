@@ -483,6 +483,9 @@ int run_snapshot_browse_command(
             std::cout << nlohmann::json{
                 {"schema", "cpcp.snapshot-entries-header.v1"},
                 {"operation", browse.glob.empty() ? "ls" : "find"},
+                {"entry_type", browse.entry_type
+                    ? nlohmann::json(*browse.entry_type)
+                    : nlohmann::json(nullptr)},
             }.dump() << '\n';
             header_written = true;
         }
@@ -527,6 +530,9 @@ int run_snapshot_browse_command(
             {"schema", "cpcp.snapshot-entries.v1"},
             {"snapshot", std::to_string(report->snapshot_generation)},
             {"snapshot_status", report->snapshot_status},
+            {"entry_type", browse.entry_type
+                ? nlohmann::json(*browse.entry_type)
+                : nlohmann::json(nullptr)},
             {"entries", entries},
             {"verification_scope", "full-authenticated-manifest"},
         }.dump(2) << '\n';

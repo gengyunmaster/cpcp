@@ -3,7 +3,7 @@ set(password "${root}/password.txt")
 set(repo "${root}/repo")
 set(source "${root}/Documents")
 file(REMOVE_RECURSE "${root}")
-file(MAKE_DIRECTORY "${root}" "${source}/sub")
+file(MAKE_DIRECTORY "${root}" "${source}/sub" "${source}/sub/folder.txt")
 file(WRITE "${password}" "test password\n")
 file(CHMOD "${password}" PERMISSIONS OWNER_READ OWNER_WRITE)
 file(WRITE "${source}/a.txt" "a")
@@ -58,13 +58,52 @@ if(NOT find_result EQUAL 0)
 endif()
 string(REGEX MATCHALL "\"schema\":\"cpcp.snapshot-entry.v1\"" entry_lines "${find_output}")
 list(LENGTH entry_lines entry_count)
-if(NOT entry_count EQUAL 2)
-    message(FATAL_ERROR "snapshot find returned ${entry_count} entries instead of 2: ${find_output}")
+if(NOT entry_count EQUAL 3)
+    message(FATAL_ERROR "snapshot find returned ${entry_count} entries instead of 3: ${find_output}")
 endif()
 if(NOT find_output MATCHES "\"schema\":\"cpcp.snapshot-entries-header.v1\""
     OR NOT find_output MATCHES "\"schema\":\"cpcp.snapshot-entries-summary.v1\""
-    OR NOT find_output MATCHES "\"entries\":\"2\"")
+    OR NOT find_output MATCHES "\"entries\":\"3\"")
     message(FATAL_ERROR "snapshot find returned invalid NDJSON framing: ${find_output}")
+endif()
+
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" snapshot find 1 "*.txt" --type file
+        --repo "${repo}" --password-file "${password}" --json
+    RESULT_VARIABLE type_result
+    OUTPUT_VARIABLE type_output
+    ERROR_VARIABLE type_error
+)
+if(NOT type_result EQUAL 0)
+    message(FATAL_ERROR "snapshot find --type file failed: ${type_error}")
+endif()
+string(REGEX MATCHALL "\"type\": \"file\"" file_entries "${type_output}")
+list(LENGTH file_entries file_count)
+if(NOT file_count EQUAL 2
+    OR type_output MATCHES "folder\\.txt"
+    OR NOT type_output MATCHES "\"entry_type\": \"file\"")
+    message(FATAL_ERROR "snapshot find --type file returned an invalid report: ${type_output}")
+endif()
+
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" snapshot find 1 "*.txt" --type directory
+        --repo "${repo}" --password-file "${password}" --json
+    RESULT_VARIABLE directory_result
+    OUTPUT_VARIABLE directory_output
+    ERROR_VARIABLE directory_error
+)
+if(NOT directory_result EQUAL 0 OR NOT directory_output MATCHES "folder\\.txt")
+    message(FATAL_ERROR "snapshot find --type directory failed: ${directory_error} ${directory_output}")
+endif()
+
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" snapshot find 1 "*" --type invalid
+        --repo "${repo}" --password-file "${password}"
+    RESULT_VARIABLE invalid_type_result
+    ERROR_VARIABLE invalid_type_error
+)
+if(NOT invalid_type_result EQUAL 2)
+    message(FATAL_ERROR "Invalid entry type returned ${invalid_type_result}")
 endif()
 
 execute_process(

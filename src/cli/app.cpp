@@ -407,6 +407,8 @@ int run(int argc, char** argv) {
     find->add_option("snapshot", find_selector)->required();
     find->add_option("pattern", find_pattern, "Glob with * and ? wildcards")->required();
     find->add_option("--root", find_root, "Root selector: index:<n> or label:<name>");
+    find->add_option("--type", find_options.entry_type, "Entry type: file, directory, or symlink")
+        ->check(CLI::IsMember({"file", "directory", "symlink"}));
     add_inspection_options(find);
     find->add_flag("--ndjson", inspection_options.ndjson, "Stream newline-delimited JSON entries");
     find->callback([&] {

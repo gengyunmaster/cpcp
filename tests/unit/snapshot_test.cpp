@@ -130,7 +130,7 @@ SnapshotSummary write_snapshot(Fixture& fixture, cpcp::crypto::SnapshotContext s
         cpcp::crypto::random_uuid()
     ).value();
     REQUIRE(writer.append_root(RootInfo{0, cpcp::crypto::random_uuid(), "Documents", "/home/alice/Documents"}));
-    REQUIRE(writer.append_directory(DirectoryInfo{0, "", -1, 500000000, 0644}));
+    REQUIRE(writer.append_directory(DirectoryInfo{0, "", -1, 500000000, 0644, std::nullopt}));
     REQUIRE(writer.append_file_header(FileInfo{
         0,
         0,
@@ -141,6 +141,7 @@ SnapshotSummary write_snapshot(Fixture& fixture, cpcp::crypto::SnapshotContext s
         -1,
         500000000,
         0644,
+        std::nullopt,
     }));
     REQUIRE(writer.append_chunk_batch(ChunkBatch{0, 0, {chunk}}));
     REQUIRE(writer.append_file_end(FileEnd{

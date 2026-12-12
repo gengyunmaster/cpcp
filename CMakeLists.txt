@@ -38,6 +38,7 @@ target_link_libraries(cpcp_domain PUBLIC nlohmann_json::nlohmann_json zstd::libz
 add_library(cpcp_platform STATIC
     src/platform/binary_file.cpp
     src/platform/cancellation.cpp
+    src/platform/console.cpp
     src/platform/lock.cpp
 )
 target_link_libraries(cpcp_platform PUBLIC cpcp_domain)
@@ -299,6 +300,25 @@ if(BUILD_TESTING)
             -DCPCP_EXECUTABLE=$<TARGET_FILE:cpcp>
             -DCPCP_PROBE_DIR=${CMAKE_CURRENT_BINARY_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/check_cli.cmake
+    )
+
+    if(WIN32)
+        add_executable(cpcp_conpty_test
+            tests/integration/conpty_test.cpp
+        )
+        target_compile_features(cpcp_conpty_test PRIVATE cxx_std_23)
+        cpcp_enable_warnings(cpcp_conpty_test)
+        add_dependencies(cpcp_conpty_test cpcp)
+        set(unicode_console_argument "-DCPCP_CONPTY_TEST=$<TARGET_FILE:cpcp_conpty_test>")
+    endif()
+
+    add_test(
+        NAME unicode_cli
+        COMMAND ${CMAKE_COMMAND}
+            -DCPCP_EXECUTABLE=$<TARGET_FILE:cpcp>
+            -DCPCP_PROBE_DIR=${CMAKE_CURRENT_BINARY_DIR}
+            ${unicode_console_argument}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/unicode_cli.cmake
     )
 
     add_test(

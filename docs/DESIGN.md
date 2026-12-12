@@ -849,6 +849,7 @@ Common behavior:
 - `--` ends option parsing;
 - stdout contains command results only;
 - stderr contains diagnostics, progress, warnings, and errors;
+- text output is UTF-8 without locale-dependent path conversion; when Windows stdout or stderr is attached to a console, cpcp temporarily selects `CP_UTF8`, flushes both streams, and restores the previous console output code page on exit, while redirected streams remain unmodified UTF-8;
 - non-TTY output disables color automatically;
 - `NO_COLOR`, `--plain`, and `--no-color` disable decoration;
 - `--json` produces one bounded, valid, versioned JSON result on stdout and never starts an interactive prompt;
@@ -1225,6 +1226,8 @@ Run the built executable as a subprocess and assert:
 - JSON validity and schema compatibility, canonical decimal strings for 64-bit public values, NDJSON line framing, and absence of a final NDJSON summary after interruption;
 - no interactive prompt in non-TTY, JSON, or CI modes;
 - no ANSI sequences in redirected output;
+- Unicode paths survive backup, human and NDJSON checks, snapshot browsing, full and selective restoration, and restored-tree checks without normalization or lossy conversion;
+- Windows ConPTY tests verify console UTF-8 output rather than only redirected streams;
 - dry-run operations cause no filesystem mutation, including validation-cache updates;
 - destructive operations and partial-snapshot restores require explicit approval;
 - `latest` resolves to a partial snapshot without fallback, restore refuses it without `--allow-partial`, and `latest-complete` selects complete history explicitly;

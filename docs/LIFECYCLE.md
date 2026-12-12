@@ -25,6 +25,14 @@ Unreachable direct chunks move into `trash/` rather than being deleted immediate
 
 `repo purge-quarantine` is a separate command with its own confirmation and grace period. It deletes expired quarantined bytes and maintenance records. It is required after resolved damage or retirement before GC can proceed. Active snapshots left damaged by quarantine still fail verification and block collection.
 
-## 4. Validation
+## 4. Optional retention policies
 
-Tests cover dry-run non-mutation, retirement, reachable-object preservation, movement of unreachable objects, subsequent grace expiry, nonempty quarantine refusal, and active-session refusal. The implementation intentionally blocks on any session rather than attempting to prove which unpublished objects are safe to collect.
+`repo prune` is an explicit, opt-in operation; cpcp does not start a scheduler or change retention silently. At least one of `--keep-last`, `--keep-daily`, `--keep-weekly`, or `--keep-monthly` is required.
+
+`keep-last=N` keeps the newest N generations. Calendar rules keep the newest generation in each of the newest N populated UTC days, Monday-based weeks, or months. Multiple rules form a union. The newest active snapshot and newest complete snapshot are always retained in addition to those rules, including when a selected count is zero. Incomplete sessions block pruning so existing resume state is not invalidated.
+
+Pruning only retires selected pairs through the authenticated, idempotent summary-first path. It never deletes chunks directly and does not run GC implicitly. `--dry-run` reports `kept` and `retired` generations without writes; application requires `--yes`. Space reclamation remains a later explicit quarantine-expiry and GC operation.
+
+## 5. Validation
+
+Tests cover dry-run non-mutation, retirement, reachable-object preservation, movement of unreachable objects, subsequent grace expiry, nonempty quarantine refusal, and active-session refusal. Retention tests cover count and UTC calendar buckets, rule unions, latest-active and latest-complete protection, missing-rule rejection, confirmation, and restoration of retained snapshots. The implementation intentionally blocks on any session rather than attempting to prove which unpublished objects are safe to collect.

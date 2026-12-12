@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cli/recovery_command.hpp"
+#include "application/lifecycle_service.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -18,6 +19,10 @@ int run_purge_quarantine_command(
 int run_gc_command(
     const RecoveryCommandOptions& options,
     std::chrono::seconds grace
+);
+int run_prune_command(
+    const RecoveryCommandOptions& options,
+    const application::RetentionPolicy& policy
 );
 
 }

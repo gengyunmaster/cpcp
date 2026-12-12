@@ -21,6 +21,17 @@ cpcp::crypto::SecretBytes password() {
     return cpcp::crypto::SecretBytes::copy(bytes).value();
 }
 
+std::int64_t utc_day(int year, unsigned int month, unsigned int day) {
+    const std::chrono::year_month_day date{
+        std::chrono::year{year},
+        std::chrono::month{month},
+        std::chrono::day{day},
+    };
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::sys_days{date}.time_since_epoch()
+    ).count();
+}
+
 TEST_CASE("snapshot retirement and two-phase garbage collection preserve reachability") {
     const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "lifecycle-test";
     std::filesystem::remove_all(root);
@@ -119,6 +130,112 @@ TEST_CASE("quarantine and incomplete sessions block garbage collection") {
     options.no_parent = true;
     REQUIRE_FALSE(cpcp::application::backup_add(repository, password(), {source}, options));
     REQUIRE_FALSE(cpcp::application::collect_garbage(repository, password(), std::chrono::seconds(0), true, false));
+    const auto sessions = cpcp::application::backup_status(repository, password()).value();
+    REQUIRE(sessions.size() == 1);
+    REQUIRE(cpcp::application::backup_discard(repository, password(), sessions[0].session_uuid, true));
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("retention selection combines count and UTC calendar buckets safely") {
+    const std::vector<cpcp::application::RetentionEntry> entries{
+        {1, utc_day(2025, 12, 31), true},
+        {2, utc_day(2026, 1, 1), true},
+        {3, utc_day(2026, 1, 5), true},
+        {4, utc_day(2026, 1, 12), true},
+        {5, utc_day(2026, 2, 1), false},
+    };
+    cpcp::application::RetentionPolicy policy;
+    policy.keep_last = 1;
+    REQUIRE(cpcp::application::select_retained_generations(entries, policy).value()
+        == std::vector<std::uint64_t>{4, 5});
+
+    policy = {};
+    policy.keep_daily = 3;
+    REQUIRE(cpcp::application::select_retained_generations(entries, policy).value()
+        == std::vector<std::uint64_t>{3, 4, 5});
+
+    policy = {};
+    policy.keep_weekly = 2;
+    REQUIRE(cpcp::application::select_retained_generations(entries, policy).value()
+        == std::vector<std::uint64_t>{4, 5});
+
+    policy = {};
+    policy.keep_monthly = 2;
+    REQUIRE(cpcp::application::select_retained_generations(entries, policy).value()
+        == std::vector<std::uint64_t>{4, 5});
+
+    policy = {};
+    policy.keep_last = 0;
+    REQUIRE(cpcp::application::select_retained_generations(entries, policy).value()
+        == std::vector<std::uint64_t>{4, 5});
+    REQUIRE_FALSE(cpcp::application::select_retained_generations(entries, {}));
+
+    const std::vector<cpcp::application::RetentionEntry> same_day{
+        {1, utc_day(2026, 1, 1), true},
+        {2, utc_day(2026, 1, 1), true},
+        {3, utc_day(2026, 1, 2), true},
+    };
+    policy = {};
+    policy.keep_daily = 2;
+    REQUIRE(cpcp::application::select_retained_generations(same_day, policy).value()
+        == std::vector<std::uint64_t>{2, 3});
+}
+
+TEST_CASE("retention pruning is confirmed, non-destructive, and session aware") {
+    const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "retention-pruning-test";
+    std::filesystem::remove_all(root);
+    const auto repository = root / "repo";
+    const auto source = root / "source";
+    std::filesystem::create_directories(source);
+    std::ofstream(source / "a.txt") << "first";
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+    REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
+    std::ofstream(source / "a.txt") << "second";
+    REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
+    std::ofstream(source / "a.txt") << "third";
+    REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
+
+    cpcp::application::RetentionPolicy policy;
+    policy.keep_last = 2;
+    const auto planned = cpcp::application::prune_snapshots(
+        repository, password(), policy, true, false
+    ).value();
+    REQUIRE(planned.kept == std::vector<std::uint64_t>{2, 3});
+    REQUIRE(planned.retired == std::vector<std::uint64_t>{1});
+    const auto unlocked = cpcp::repository::load_config(repository, password()).value();
+    REQUIRE(cpcp::repository::list_snapshots(
+        repository, unlocked.config, unlocked.master_key
+    ).value().size() == 3);
+    REQUIRE_FALSE(cpcp::application::prune_snapshots(
+        repository, password(), policy, false, false
+    ));
+
+    const auto applied = cpcp::application::prune_snapshots(
+        repository, password(), policy, false, true
+    ).value();
+    REQUIRE(applied.retired == std::vector<std::uint64_t>{1});
+    REQUIRE(applied.changes.moved.size() == 2);
+    REQUIRE(cpcp::repository::list_snapshots(
+        repository, unlocked.config, unlocked.master_key
+    ).value().size() == 2);
+    cpcp::application::RestoreOptions restore;
+    restore.destination = root / "restored";
+    REQUIRE(cpcp::application::restore_snapshot(repository, password(), 2, restore));
+    std::ifstream restored(root / "restored" / "source" / "a.txt");
+    std::string contents;
+    restored >> contents;
+    REQUIRE(contents == "second");
+
+    cpcp::application::BackupOptions interrupted;
+    interrupted.interrupt_after_chunks_for_testing = 1;
+    interrupted.no_parent = true;
+    REQUIRE_FALSE(cpcp::application::backup_add(repository, password(), {source}, interrupted));
+    REQUIRE_FALSE(cpcp::application::prune_snapshots(
+        repository, password(), policy, true, false
+    ));
     const auto sessions = cpcp::application::backup_status(repository, password()).value();
     REQUIRE(sessions.size() == 1);
     REQUIRE(cpcp::application::backup_discard(repository, password(), sessions[0].session_uuid, true));

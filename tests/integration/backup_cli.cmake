@@ -129,4 +129,38 @@ if(NOT invalid_level_result EQUAL 2)
     message(FATAL_ERROR "Invalid compression level was accepted: ${invalid_level_error}")
 endif()
 
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" repo prune --keep-last 2
+        --repo "${repo}" --password-file "${password}" --dry-run --json
+    RESULT_VARIABLE prune_plan_result
+    OUTPUT_VARIABLE prune_plan_output
+    ERROR_VARIABLE prune_plan_error
+)
+if(NOT prune_plan_result EQUAL 0
+    OR NOT prune_plan_output MATCHES "\"schema\": \"cpcp.repo-prune.v1\""
+    OR NOT prune_plan_output MATCHES "\"dry_run\": true")
+    message(FATAL_ERROR "Retention dry-run failed: ${prune_plan_error} ${prune_plan_output}")
+endif()
+
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" repo prune --keep-last 2
+        --repo "${repo}" --password-file "${password}"
+    RESULT_VARIABLE unconfirmed_prune_result
+    ERROR_VARIABLE unconfirmed_prune_error
+)
+if(NOT unconfirmed_prune_result EQUAL 2)
+    message(FATAL_ERROR "Unconfirmed retention prune returned ${unconfirmed_prune_result}")
+endif()
+
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" repo prune --keep-last 2
+        --repo "${repo}" --password-file "${password}" --yes --json
+    RESULT_VARIABLE prune_result
+    OUTPUT_VARIABLE prune_output
+    ERROR_VARIABLE prune_error
+)
+if(NOT prune_result EQUAL 0 OR NOT prune_output MATCHES "\"retired\":")
+    message(FATAL_ERROR "Confirmed retention prune failed: ${prune_error} ${prune_output}")
+endif()
+
 file(REMOVE_RECURSE "${root}")

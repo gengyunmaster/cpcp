@@ -580,6 +580,22 @@ int run(int argc, char** argv) {
         command_result = run_gc_command(recovery_options, std::chrono::seconds{grace_seconds});
     });
 
+    application::RetentionPolicy prune_policy;
+    auto* prune = repo->add_subcommand("prune", "Retire snapshots selected by retention rules");
+    prune->add_option("--keep-last", prune_policy.keep_last, "Keep the newest N snapshots");
+    prune->add_option("--keep-daily", prune_policy.keep_daily, "Keep the newest snapshot from each of the newest N UTC days");
+    prune->add_option("--keep-weekly", prune_policy.keep_weekly, "Keep the newest snapshot from each of the newest N Monday-based UTC weeks");
+    prune->add_option("--keep-monthly", prune_policy.keep_monthly, "Keep the newest snapshot from each of the newest N UTC months");
+    prune->add_option("--repo", recovery_options.repository)->default_str(recovery_options.repository.string());
+    prune->add_option("--password-file", recovery_options.config.password_file);
+    prune->add_option("--password-fd", recovery_options.config.password_fd);
+    prune->add_flag("--json", recovery_options.config.json);
+    prune->add_flag("--dry-run", recovery_options.dry_run);
+    prune->add_flag("--yes", recovery_options.yes);
+    prune->callback([&] {
+        command_result = run_prune_command(recovery_options, prune_policy);
+    });
+
     KeyCommandOptions key_options;
     key_options.repository = default_repository;
     key_options.password_file = default_password_file;

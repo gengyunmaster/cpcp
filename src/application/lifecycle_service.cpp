@@ -184,26 +184,97 @@ domain::Result<LifecycleReport> delete_expired(
     return report;
 }
 
+enum class RetentionBucket {
+    daily,
+    weekly,
+    monthly,
+};
+
+std::int64_t retention_bucket(std::int64_t seconds, RetentionBucket kind) {
+    const auto time = std::chrono::sys_time<std::chrono::seconds>{std::chrono::seconds{seconds}};
+    const auto days = std::chrono::floor<std::chrono::days>(time);
+    if (kind == RetentionBucket::daily) {
+        return days.time_since_epoch().count();
+    }
+    if (kind == RetentionBucket::weekly) {
+        const auto weekday = std::chrono::weekday(days);
+        const auto since_monday = std::chrono::days{(weekday.c_encoding() + 6U) % 7U};
+        return (days - since_monday).time_since_epoch().count();
+    }
+    const std::chrono::year_month_day date(days);
+    const std::chrono::year_month month{date.year(), date.month()};
+    return static_cast<std::int64_t>(static_cast<int>(month.year())) * 12
+        + static_cast<std::uint32_t>(month.month()) - 1;
 }
 
-domain::Result<LifecycleReport> forget_snapshot(
-    const std::filesystem::path& repository,
-    const crypto::SecretBytes& password,
-    std::uint64_t generation,
-    bool dry_run,
-    bool confirmed
+void keep_time_buckets(
+    const std::vector<RetentionEntry>& entries,
+    std::optional<std::uint64_t> count,
+    RetentionBucket kind,
+    std::set<std::uint64_t>& kept
 ) {
-    if (!dry_run && !confirmed) {
-        return std::unexpected(Error{ErrorCode::usage, "forgetting a snapshot requires --yes"});
+    if (!count) {
+        return;
     }
-    const auto locks = platform::RepositoryLocks::maintenance(repository);
-    if (!locks) {
-        return std::unexpected(locks.error());
+    std::map<std::int64_t, std::uint64_t> newest;
+    for (const auto& entry : entries) {
+        const auto bucket = retention_bucket(entry.created_seconds, kind);
+        auto& selected = newest[bucket];
+        selected = std::max(selected, entry.generation);
     }
-    const auto unlocked = repository::load_config(repository, password);
-    if (!unlocked) {
-        return std::unexpected(unlocked.error());
+    std::uint64_t remaining = *count;
+    for (auto iterator = newest.rbegin(); iterator != newest.rend() && remaining != 0; ++iterator) {
+        kept.insert(iterator->second);
+        --remaining;
     }
+}
+
+}
+
+domain::Result<std::vector<std::uint64_t>> select_retained_generations(
+    const std::vector<RetentionEntry>& snapshots,
+    const RetentionPolicy& policy
+) {
+    if (!policy.keep_last && !policy.keep_daily && !policy.keep_weekly && !policy.keep_monthly) {
+        return std::unexpected(Error{ErrorCode::usage, "at least one retention rule is required"});
+    }
+    auto entries = snapshots;
+    std::ranges::sort(entries, [](const auto& left, const auto& right) {
+        return left.generation < right.generation;
+    });
+    std::set<std::uint64_t> kept;
+    if (!entries.empty()) {
+        kept.insert(entries.back().generation);
+        const auto latest_complete = std::ranges::find_if(entries | std::views::reverse, [](const auto& entry) {
+            return entry.complete;
+        });
+        if (latest_complete != entries.rend()) {
+            kept.insert(latest_complete->generation);
+        }
+    }
+    if (policy.keep_last) {
+        std::size_t count = entries.size();
+        if (*policy.keep_last < count) {
+            count = static_cast<std::size_t>(*policy.keep_last);
+        }
+        for (std::size_t index = entries.size() - count; index < entries.size(); ++index) {
+            kept.insert(entries[index].generation);
+        }
+    }
+    keep_time_buckets(entries, policy.keep_daily, RetentionBucket::daily, kept);
+    keep_time_buckets(entries, policy.keep_weekly, RetentionBucket::weekly, kept);
+    keep_time_buckets(entries, policy.keep_monthly, RetentionBucket::monthly, kept);
+    return std::vector<std::uint64_t>(kept.begin(), kept.end());
+}
+
+namespace {
+
+domain::Result<LifecycleReport> retire_snapshot_pair(
+    const std::filesystem::path& repository,
+    const crypto::SecureKey& master,
+    std::uint64_t generation,
+    bool dry_run
+) {
     LifecycleReport report;
     try {
         const auto locate = [&](const std::string& extension) {
@@ -223,7 +294,7 @@ domain::Result<LifecycleReport> forget_snapshot(
         const auto summary_target = repository / "trash" / summary.filename();
         const auto main_target = repository / "trash" / main.filename();
         if (!dry_run && (summary != summary_target || main != main_target)) {
-            const auto recorded = write_retirement_record(repository, unlocked->master_key, generation);
+            const auto recorded = write_retirement_record(repository, master, generation);
             if (!recorded) {
                 return std::unexpected(recorded.error());
             }
@@ -245,6 +316,91 @@ domain::Result<LifecycleReport> forget_snapshot(
     } catch (const std::exception& error) {
         return std::unexpected(Error{ErrorCode::permanent_io, error.what()});
     }
+}
+
+}
+
+domain::Result<LifecycleReport> forget_snapshot(
+    const std::filesystem::path& repository,
+    const crypto::SecretBytes& password,
+    std::uint64_t generation,
+    bool dry_run,
+    bool confirmed
+) {
+    if (!dry_run && !confirmed) {
+        return std::unexpected(Error{ErrorCode::usage, "forgetting a snapshot requires --yes"});
+    }
+    const auto locks = platform::RepositoryLocks::maintenance(repository);
+    if (!locks) {
+        return std::unexpected(locks.error());
+    }
+    const auto unlocked = repository::load_config(repository, password);
+    if (!unlocked) {
+        return std::unexpected(unlocked.error());
+    }
+    return retire_snapshot_pair(repository, unlocked->master_key, generation, dry_run);
+}
+
+domain::Result<RetentionReport> prune_snapshots(
+    const std::filesystem::path& repository,
+    const crypto::SecretBytes& password,
+    const RetentionPolicy& policy,
+    bool dry_run,
+    bool confirmed
+) {
+    if (!dry_run && !confirmed) {
+        return std::unexpected(Error{ErrorCode::usage, "snapshot pruning requires --yes"});
+    }
+    const auto locks = platform::RepositoryLocks::maintenance(repository);
+    if (!locks) {
+        return std::unexpected(locks.error());
+    }
+    const auto unlocked = repository::load_config(repository, password);
+    if (!unlocked) {
+        return std::unexpected(unlocked.error());
+    }
+    if (!regular_files(repository / "sessions").empty()) {
+        return std::unexpected(Error{ErrorCode::conflict, "active or incomplete sessions block snapshot pruning"});
+    }
+    const auto summaries = repository::list_snapshots(repository, unlocked->config, unlocked->master_key);
+    if (!summaries) {
+        return std::unexpected(summaries.error());
+    }
+    std::vector<RetentionEntry> entries;
+    entries.reserve(summaries->size());
+    for (const auto& summary : *summaries) {
+        entries.push_back({
+            summary.context.generation,
+            summary.created_seconds,
+            summary.status == "complete",
+        });
+    }
+    const auto selected = select_retained_generations(entries, policy);
+    if (!selected) {
+        return std::unexpected(selected.error());
+    }
+    const std::set<std::uint64_t> kept(selected->begin(), selected->end());
+    RetentionReport report;
+    report.kept = *selected;
+    for (const auto& summary : *summaries) {
+        if (!kept.contains(summary.context.generation)) {
+            report.retired.push_back(summary.context.generation);
+        }
+    }
+    if (!dry_run) {
+        for (const auto generation : report.retired) {
+            auto retired = retire_snapshot_pair(repository, unlocked->master_key, generation, false);
+            if (!retired) {
+                return std::unexpected(retired.error());
+            }
+            report.changes.moved.insert(
+                report.changes.moved.end(),
+                retired->moved.begin(),
+                retired->moved.end()
+            );
+        }
+    }
+    return report;
 }
 
 domain::Result<LifecycleReport> purge_quarantine(

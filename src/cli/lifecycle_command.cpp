@@ -98,4 +98,52 @@ int run_gc_command(const RecoveryCommandOptions& options, std::chrono::seconds g
     return print_report(options, "cpcp.repo-gc.v1", *report);
 }
 
+int run_prune_command(
+    const RecoveryCommandOptions& options,
+    const application::RetentionPolicy& policy
+) {
+    auto password = application::read_password(options.config.password_file, !options.config.json, options.config.password_fd);
+    if (!password) {
+        return report_error(password.error());
+    }
+    const auto report = application::prune_snapshots(
+        options.repository,
+        *password,
+        policy,
+        options.dry_run,
+        options.yes
+    );
+    if (!report) {
+        return report_error(report.error());
+    }
+    if (options.config.json) {
+        const auto generations = [](const std::vector<std::uint64_t>& values) {
+            auto result = nlohmann::json::array();
+            for (const auto value : values) {
+                result.push_back(std::to_string(value));
+            }
+            return result;
+        };
+        auto moved = nlohmann::json::array();
+        for (const auto& path : report->changes.moved) {
+            moved.push_back(path.string());
+        }
+        std::cout << nlohmann::json{
+            {"schema", "cpcp.repo-prune.v1"},
+            {"dry_run", options.dry_run},
+            {"kept", generations(report->kept)},
+            {"retired", generations(report->retired)},
+            {"moved", moved},
+        }.dump(2) << '\n';
+    } else {
+        for (const auto generation : report->retired) {
+            std::cout << (options.dry_run ? "Would retire snapshot " : "Retired snapshot ")
+                      << generation << '\n';
+        }
+        std::cout << "Kept " << report->kept.size() << " snapshots; selected "
+                  << report->retired.size() << " for retirement\n";
+    }
+    return 0;
+}
+
 }

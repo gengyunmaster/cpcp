@@ -29,7 +29,7 @@ The current implementation provides authenticated repository configuration, encr
 - Bounded JSON and streaming NDJSON snapshot-entry reports
 - Structural and deep `repo verify`, with explicit authenticated validation-cache refresh
 - `repo stats` with logical, stored, and filesystem-allocated byte accounting
-- Snapshot retirement, conservative two-phase GC, and separate quarantine expiry
+- Snapshot retirement, optional count/UTC-calendar retention policies, conservative two-phase GC, and separate quarantine expiry
 - Quarantine, `repair-summary`, `repair-config`, and `--no-parent` recovery
 - Deterministic volatile/durable filesystem simulation and seeded failures
 - Independent Python reference recovery and cross-implementation vectors

@@ -677,6 +677,8 @@ Garbage collection refuses to run if any active retained snapshot or summary is 
 
 `snapshot forget` retires a logical snapshot without deleting chunks. With exclusive lifecycle and writer locks and explicit confirmation, it persists a maintenance transition record, withdraws the summary first, and moves the summary and main stream into `trash/` for the configured grace period. The retired pair leaves normal `latest`, parent, and retained-reference selection only after summary withdrawal. Missing-parent interpretation and retention behavior must follow the independently versioned retention rules.
 
+`repo prune` provides opt-in retention planning with `--keep-last`, `--keep-daily`, `--keep-weekly`, and `--keep-monthly`. Rules retain the newest generations or the newest generation in each populated UTC calendar bucket and are combined by union; the newest active and newest complete snapshots are always protected. Incomplete sessions block pruning. `--dry-run` reports kept and retired generations without writes, while application requires `--yes`. Pruning reuses the authenticated summary-first retirement path and never deletes chunks or schedules background work implicitly; quarantine expiry and GC remain separate explicit steps.
+
 Garbage collection then operates on the active retained set:
 
 1. acquire the exclusive repository lock;
@@ -960,6 +962,8 @@ cpcp snapshot forget 3 --dry-run
 cpcp snapshot forget 3 --yes
 cpcp repo gc --dry-run
 cpcp repo gc --yes
+cpcp repo prune --keep-last 10 --keep-daily 7 --dry-run
+cpcp repo prune --keep-last 10 --keep-daily 7 --yes
 ```
 
 Commands beyond the initial milestone are shown to establish naming and compatibility direction, not to imply that all features will be implemented at once.

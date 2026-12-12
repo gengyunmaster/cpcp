@@ -21,7 +21,7 @@ The current implementation provides authenticated repository configuration, encr
 - Space-first zstd level 22 by default, with `auto`/`off`, custom levels, and ordered path-regex rules
 - Encrypted journals, bounded checkpoints, chunk-level resume, root remapping, status, and session discard
 - Idempotent main/summary publication after interruption
-- `backup check` with added/missing/type-changed detection, content identities, and repository validation
+- `backup check` with added/missing/type-changed detection, content identities, repository validation, and `--changes-only` filtering
 - `snapshot list`, `show`, authenticated `ls` / `find` / `diff`, and full or selective `restore`
 - Restore dry-run planning, prefixed root selectors, deterministic name sanitization, and NDJSON path maps
 - Backup dry-run plans that never create chunks, journals, sessions, or snapshots

@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace cpcp::application {
 
@@ -17,6 +18,7 @@ struct CheckOptions {
     std::string path;
     bool content = false;
     bool verify_repo = false;
+    bool changes_only = false;
     bool repo_read_only = false;
 };
 
@@ -40,6 +42,8 @@ struct CheckReport {
 };
 
 using CheckEventSink = std::function<domain::Result<void>(const CheckEvent&)>;
+
+bool is_check_difference(std::string_view status);
 
 domain::Result<CheckReport> check_backup(
     const std::filesystem::path& repository,

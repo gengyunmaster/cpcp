@@ -725,7 +725,7 @@ Results use explicit statuses such as:
 - `unknown` when a required comparison input such as a timestamp is unavailable, with a reason rather than a false match;
 - `repository-damaged`.
 
-Recursive comparison uses the union of source and snapshot entries so that added and deleted paths are both detected. By default, a source absolute path is mapped through the snapshot's original root paths. To validate a restored or relocated tree, `backup check <local-directory> --root index:<n>` treats that directory as the selected snapshot root; `--path <relative-path>` can narrow the comparison. This mapping is explicit and does not depend on the original absolute path still existing.
+Recursive comparison uses the union of source and snapshot entries so that added and deleted paths are both detected. `--changes-only` suppresses `metadata-match`, `content-match`, and `verified` entries in human, JSON, and NDJSON output while preserving the full comparison, summary counts, and exit status; JSON and NDJSON reports set `changes_only` so an empty filtered list cannot be mistaken for an unexecuted comparison. By default, a source absolute path is mapped through the snapshot's original root paths. To validate a restored or relocated tree, `backup check <local-directory> --root index:<n>` treats that directory as the selected snapshot root; `--path <relative-path>` can narrow the comparison. This mapping is explicit and does not depend on the original absolute path still existing.
 
 Content checks use the same second-level file ID as backup and restore. A bounded disk-backed descriptor spool may be used for large files; no whole-file or whole-tree report DOM is required. Disposable path indexes use externally sorted fixed-size records keyed by HMAC over the root UUID and relative path; they contain comparison metadata but no plaintext paths. Added, missing, type-changed, unreadable, unsupported, unknown, or policy-skipped entries produce exit code 3 when they are part of the requested comparison.
 
@@ -922,6 +922,7 @@ cpcp backup discard <session-id> --yes
 cpcp backup check ~/Documents
 cpcp backup check ~/Documents --content
 cpcp backup check ~/Documents --content --verify-repo --ndjson
+cpcp backup check ~/Documents --changes-only
 cpcp backup check ./restored/Documents --root index:0 --content --verify-repo
 
 # Inspect snapshot roots and entries

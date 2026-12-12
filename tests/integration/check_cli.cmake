@@ -62,6 +62,21 @@ if(NOT verified_output MATCHES "\"schema\":\"cpcp.check-entry.v1\""
     message(FATAL_ERROR "Verified NDJSON report is invalid: ${verified_output}")
 endif()
 
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" backup check "${source}"
+        --repo "${repo}" --password-file "${password}" --changes-only --json
+    RESULT_VARIABLE quiet_result
+    OUTPUT_VARIABLE quiet_output
+    ERROR_VARIABLE quiet_error
+)
+if(NOT quiet_result EQUAL 0)
+    message(FATAL_ERROR "Changes-only check failed: ${quiet_error}")
+endif()
+if(NOT quiet_output MATCHES "\"changes_only\": true"
+    OR quiet_output MATCHES "\"path\":")
+    message(FATAL_ERROR "Changes-only output included matching entries: ${quiet_output}")
+endif()
+
 file(WRITE "${source}/changed.txt" "after")
 file(REMOVE "${source}/missing.txt")
 file(WRITE "${source}/added.txt" "added")
@@ -80,6 +95,23 @@ foreach(status IN ITEMS added missing changed)
         message(FATAL_ERROR "Check omitted ${status}: ${differences_output}")
     endif()
 endforeach()
+
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" backup check "${source}"
+        --repo "${repo}" --password-file "${password}" --changes-only
+    RESULT_VARIABLE changes_result
+    OUTPUT_VARIABLE changes_output
+    ERROR_VARIABLE changes_error
+)
+if(NOT changes_result EQUAL 3)
+    message(FATAL_ERROR "Changes-only differences returned ${changes_result}: ${changes_error}")
+endif()
+if(changes_output MATCHES "same\\.txt"
+    OR NOT changes_output MATCHES "added\\.txt"
+    OR NOT changes_output MATCHES "changed\\.txt"
+    OR NOT changes_output MATCHES "missing\\.txt")
+    message(FATAL_ERROR "Changes-only human output is incorrect: ${changes_output}")
+endif()
 
 execute_process(
     COMMAND "${CPCP_EXECUTABLE}" backup check "${source}" --path same.txt

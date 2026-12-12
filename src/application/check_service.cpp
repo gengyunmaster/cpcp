@@ -270,10 +270,10 @@ domain::Result<std::size_t> read_chunk(
     return offset;
 }
 
-bool difference_status(std::string_view status) {
-    return status != "metadata-match" && status != "content-match" && status != "verified";
 }
 
+bool is_check_difference(std::string_view status) {
+    return status != "metadata-match" && status != "content-match" && status != "verified";
 }
 
 domain::Result<CheckReport> check_backup(
@@ -479,7 +479,7 @@ domain::Result<CheckReport> check_backup(
     report.mode = options.verify_repo ? "content+repository" : options.content ? "content" : "metadata";
     const auto emit = [&](CheckEvent event) -> domain::Result<void> {
         ++report.total;
-        if (difference_status(event.status)) {
+        if (is_check_difference(event.status)) {
             ++report.differences;
         }
         return sink(event);

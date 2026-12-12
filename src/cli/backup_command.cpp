@@ -183,11 +183,15 @@ int run_backup_check_command(
             std::cout << nlohmann::json{
                 {"schema", "cpcp.check-header.v1"},
                 {"operation", "backup check"},
+                {"changes_only", check.changes_only},
             }.dump() << '\n';
             header_written = true;
         }
     };
     const auto sink = [&](const application::CheckEvent& event) -> domain::Result<void> {
+        if (check.changes_only && !application::is_check_difference(event.status)) {
+            return {};
+        }
         write_header();
         if (options.config.json) {
             if (entries.size() == json_entry_limit) {
@@ -235,6 +239,7 @@ int run_backup_check_command(
             {"root_label", report->root_label},
             {"source", check.source.string()},
             {"mode", report->mode},
+            {"changes_only", check.changes_only},
             {"summary", summary},
             {"files", entries},
         }.dump(2) << '\n';
@@ -247,6 +252,7 @@ int run_backup_check_command(
             {"root_label", report->root_label},
             {"source", check.source.string()},
             {"mode", report->mode},
+            {"changes_only", check.changes_only},
             {"summary", summary},
         }.dump() << '\n';
     } else {

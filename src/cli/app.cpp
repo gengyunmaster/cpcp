@@ -282,6 +282,7 @@ int run(int argc, char** argv) {
     check->add_option("--path", check_options.check.path, "Limit comparison to a root-relative path");
     check->add_flag("--content", check_options.check.content, "Compare source content identities");
     check->add_flag("--verify-repo", check_options.check.verify_repo, "Validate referenced repository chunks");
+    check->add_flag("--changes-only", check_options.check.changes_only, "Show only added, missing, changed, or abnormal entries");
     check->add_flag("--repo-read-only", check_options.check.repo_read_only, "Read the repository without locks or writes");
     add_password_options(check);
     check->add_flag("--ndjson", check_options.ndjson, "Stream newline-delimited JSON results");

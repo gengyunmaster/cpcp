@@ -570,7 +570,7 @@ domain::Result<SnapshotWriter> SnapshotWriter::create(
             {"seconds", std::to_string(result.summary_.created_seconds)},
             {"nanoseconds", result.summary_.created_nanoseconds},
         }},
-        {"tool_version", "0.1.0"},
+        {"tool_version", "0.2.0"},
         {"has_parent", result.summary_.has_parent},
         {"parent_uuid", result.summary_.has_parent
             ? json(domain::hex_encode(result.summary_.parent_uuid))

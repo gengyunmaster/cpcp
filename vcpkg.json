@@ -1,6 +1,6 @@
 {
   "name": "cpcp",
-  "version-string": "0.1.0",
+  "version-string": "0.2.0",
   "description": "Encrypted content-addressed backup CLI",
   "license": "MIT",
   "builtin-baseline": "277978ad2eddc3b05ecf288dcd33071968cd2f79",

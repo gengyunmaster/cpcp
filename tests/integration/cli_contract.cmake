@@ -11,7 +11,7 @@ execute_process(
 if(NOT version_result EQUAL 0)
     message(FATAL_ERROR "--version returned ${version_result}")
 endif()
-if(NOT version_output STREQUAL "cpcp 0.1.0\n")
+if(NOT version_output STREQUAL "cpcp 0.2.0\n")
     message(FATAL_ERROR "Unexpected version output: ${version_output}")
 endif()
 if(NOT version_error STREQUAL "")

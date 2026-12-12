@@ -1190,18 +1190,11 @@ Tests provide evidence for behavior under the fault model; they do not prove tha
 
 ### 15.3 Simulated persistence and fault injection
 
-The M0 simulated filesystem is the primary protocol test environment. It exposes volatile and durable state independently and injects failures at every protocol boundary:
+The M0 simulated filesystem models volatile and durable state independently. Current model tests cover file and directory persistence, partial writes, no-replace publication, crash subsets, and reordering around the main/summary publication dependency. Small model sequences are exhaustively enumerated, and randomized schedules record reproducible seeds. Previous committed objects must remain unchanged; an incomplete main or summary is damage to be detected, never a successful recovery result.
 
-- source open, read, metadata queries, mutation, and disconnect;
-- destination create, short write, flush, close, read-back, publish, and directory sync;
-- persistence reordering and crashes between every adjacent pair of modelled operations;
-- disk full, permission loss, stale handle, lock failure, and ignored flush;
-- torn journal records, lost journals, duplicate records, and stale sessions;
-- lost, malformed, stale, or wrong-epoch validation caches;
-- interruption between main snapshot and summary publication, between configuration-replica updates, and during quarantine moves;
-- corrupt-chunk quarantine and recreation, corrupt-parent quarantine followed by `--no-parent`, and mandatory GC abort when snapshot enumeration or quarantine state is unsafe.
+The simulator is not yet a complete backend for every production storage call. Native integration tests cover actual repository journals, sessions, configuration replicas, quarantine, GC, and recovery paths. Regular CI also forcibly terminates a real backup subprocess on the native filesystem, resumes it, deeply verifies the repository, and compares restored content. This tests process termination, not operating-system power loss.
 
-Small sequences are exhaustively enumerated; larger randomized schedules record their seeds and are reproducible. R1–R7 are checked mechanically after every modeled crash and recovery step. Counterexamples become permanent regression cases.
+Expansion targets include source mutation and disconnects, disk-full and permission failures, lock failures, ignored flushes, and exhaustive fault injection into additional production paths. Counterexamples become permanent regression cases. No model, CI job, or virtual-device result is presented as a real-device power-loss or USB-disconnect qualification.
 
 The core scenario is:
 

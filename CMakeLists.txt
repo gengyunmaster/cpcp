@@ -383,6 +383,18 @@ if(BUILD_TESTING)
         catch_discover_tests(cpcp_large_file_tests)
     endif()
 
+    option(CPCP_ENABLE_PROCESS_KILL_TESTS "Enable forced process-termination recovery tests" OFF)
+    if(CPCP_ENABLE_PROCESS_KILL_TESTS)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        add_test(
+            NAME process_recovery
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/process_recovery.py
+                --cpcp $<TARGET_FILE:cpcp>
+        )
+        set_tests_properties(process_recovery PROPERTIES TIMEOUT 180)
+    endif()
+
     option(CPCP_ENABLE_REFERENCE_TESTS "Enable independent Python recoverer tests" OFF)
     set(CPCP_PYTHONPATH "" CACHE STRING "Optional PyNaCl module path for reference tests")
     if(CPCP_ENABLE_REFERENCE_TESTS AND NOT WIN32)

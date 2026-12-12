@@ -82,7 +82,9 @@ The finalized M1 implementation passed:
 - MinGW compilation of all C++ production and test sources, including the large-manifest stress source;
 - an opt-in synthetic manifest streaming test that wrote, read, authenticated, and validated more than 3.4 GB of snapshot ciphertext.
 
-Routine CI keeps the large I/O stress test disabled, while the complete Debug, Release, and reference-recovery suites remain enabled.
+Routine push CI runs the complete native suites, independent recovery on Linux and macOS, and forced process-termination recovery. The separately scheduled or manually dispatched `Extended Tests` workflow runs the large-file and multi-gigabyte-manifest tests on Linux, Windows, and macOS.
+
+These are software tests only. The project does not claim to have passed real-device power-loss, USB disconnect, hardware-fault, or physical-media tests.
 
 ## 5. Platform matrix
 
@@ -111,7 +113,7 @@ Until one approach passes those tests, cpcp must not claim strong hostile-destin
 
 - Run native tests on every declared filesystem and record OS, kernel, mount options, and storage class.
 - Exercise failure after each write, flush, publication, and directory-sync step.
-- Add real subprocess termination and reproducible simulated persistence schedules.
+- Keep forced process-termination and reproducible simulated persistence schedules in software CI; neither is a real power-loss test.
 - Document forced power-loss methodology and results separately from automated tests.
 - Implement and test configuration replacement, lock scopes, cancellation, and read-only media behavior.
 - Treat untested configurations as unverified rather than assigning them Linux ext4's result.

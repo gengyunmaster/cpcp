@@ -34,7 +34,7 @@ jobs:
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Install Linux build prerequisites
         if: runner.os == 'Linux'
@@ -61,16 +61,24 @@ jobs:
           & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics
 
       - name: Install independent Python dependencies
-        if: matrix.os == 'ubuntu-latest' && matrix.preset == 'dev'
-        run: python3 -m pip install -r tools/requirements.txt
+        if: matrix.preset == 'dev' && (matrix.os == 'ubuntu-latest' || matrix.os == 'macos-latest')
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cpcp-python"
+          "$RUNNER_TEMP/cpcp-python/bin/python" -m pip install -r tools/requirements.txt
+          echo "CPCP_REFERENCE_PYTHONPATH=$("$RUNNER_TEMP/cpcp-python/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" >> "$GITHUB_ENV"
 
       - name: Configure
         if: matrix.preset == 'dev' && matrix.os == 'ubuntu-latest'
-        run: cmake --preset dev -DCPCP_ENABLE_REFERENCE_TESTS=ON -DCPCP_ENABLE_LARGE_FILE_TESTS=ON -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
+        run: cmake --preset dev -DCPCP_ENABLE_REFERENCE_TESTS=ON -DCPCP_ENABLE_LARGE_FILE_TESTS=ON -DCPCP_ENABLE_PROCESS_KILL_TESTS=ON -DCPCP_PYTHONPATH="$CPCP_REFERENCE_PYTHONPATH" -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
+
+      - name: Configure macOS reference tests
+        if: matrix.preset == 'dev' && matrix.os == 'macos-latest'
+        run: cmake --preset dev -DCPCP_ENABLE_REFERENCE_TESTS=ON -DCPCP_ENABLE_PROCESS_KILL_TESTS=ON -DCPCP_PYTHONPATH="$CPCP_REFERENCE_PYTHONPATH" -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
 
       - name: Configure
-        if: matrix.preset != 'dev' || matrix.os != 'ubuntu-latest'
-        run: cmake --preset ${{ matrix.preset }} -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
+        if: matrix.preset != 'dev' || (matrix.os != 'ubuntu-latest' && matrix.os != 'macos-latest')
+        run: cmake --preset ${{ matrix.preset }} -DCPCP_ENABLE_PROCESS_KILL_TESTS=ON -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
 
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
@@ -79,10 +87,10 @@ jobs:
         run: ctest --preset ${{ matrix.preset }}
 
       - name: Verify independent Python vectors
-        if: matrix.os == 'ubuntu-latest' && matrix.preset == 'dev'
-        run: |
-          python3 -m pip install -r tools/requirements.txt
-          python3 tools/verify_crypto_vectors.py
+        if: matrix.preset == 'dev' && (matrix.os == 'ubuntu-latest' || matrix.os == 'macos-latest')
+        shell: bash
+        run: >-
+          "$RUNNER_TEMP/cpcp-python/bin/python" tools/verify_crypto_vectors.py
 
   sanitizers:
     strategy:
@@ -95,7 +103,7 @@ jobs:
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Install Linux build prerequisites
         run: sudo apt-get update && sudo apt-get install -y autoconf autoconf-archive automake libtool pkg-config
@@ -111,7 +119,7 @@ jobs:
         run: python3 -m pip install -r tools/requirements.txt
 
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -DVCPKG_TARGET_TRIPLET=x64-linux -DCPCP_ENABLE_REFERENCE_TESTS=ON
+        run: cmake --preset ${{ matrix.preset }} -DVCPKG_TARGET_TRIPLET=x64-linux -DCPCP_ENABLE_REFERENCE_TESTS=ON -DCPCP_ENABLE_PROCESS_KILL_TESTS=ON
 
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}

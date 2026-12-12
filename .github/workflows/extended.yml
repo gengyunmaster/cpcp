@@ -1,0 +1,67 @@
+name: Extended Tests
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extended-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  stress:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            triplet: x64-linux
+          - os: windows-2025
+            triplet: x64-mingw-static
+          - os: macos-15
+            triplet: arm64-osx
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y autoconf autoconf-archive automake libtool pkg-config
+
+      - name: Install macOS build prerequisites
+        if: runner.os == 'macOS'
+        run: brew install autoconf autoconf-archive automake libtool pkg-config
+
+      - name: Bootstrap vcpkg on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          baseline="$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')"
+          git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout "$baseline"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: Bootstrap vcpkg on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $baseline = python -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])'
+          git clone https://github.com/microsoft/vcpkg.git "$env:VCPKG_ROOT"
+          git -C "$env:VCPKG_ROOT" checkout "$baseline"
+          & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics
+
+      - name: Configure Release with extended tests
+        run: cmake --preset release -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DCPCP_ENABLE_LARGE_FILE_TESTS=ON -DCPCP_ENABLE_STRESS_TESTS=ON
+
+      - name: Build
+        run: cmake --build --preset release
+
+      - name: Run large-file and multi-gigabyte-manifest tests
+        run: ctest --preset release -R "multi-gigabyte|files larger than 4 GiB"

@@ -71,7 +71,7 @@ ctest --preset release
 
 The manifest and builtin baseline in `vcpkg.json` lock all project dependencies.
 
-CI runs Debug and Release builds on Ubuntu, Windows, and macOS, MinGW-static Windows builds, independent recovery tests, and dedicated Address/Undefined Behavior Sanitizer and Thread Sanitizer jobs. Sanitizer presets are also available locally:
+CI runs Debug and Release builds on Ubuntu, Windows, and macOS, MinGW-static Windows builds, independent recovery tests, forced process-termination recovery, and dedicated Address/Undefined Behavior Sanitizer and Thread Sanitizer jobs. A weekly or manually dispatched `Extended Tests` workflow runs the large-file and multi-gigabyte-manifest tests on all three platforms. These are software-only checks and do not claim real-device power-loss or USB-disconnect qualification. Sanitizer presets are also available locally:
 
 ```bash
 cmake --preset asan -DVCPKG_TARGET_TRIPLET=x64-linux
@@ -159,7 +159,7 @@ cmake --build --preset dev
 ctest --preset dev -R multi-gigabyte
 ```
 
-The manifest stress option is disabled in routine CI because of its I/O cost. A separate `CPCP_ENABLE_LARGE_FILE_TESTS` option enables a real sparse file larger than 4 GiB with 64 MiB chunks, backup, deep verification, and restoration. It runs in the Ubuntu development CI job only and can be enabled locally with `cmake --preset dev -DCPCP_ENABLE_LARGE_FILE_TESTS=ON`.
+The manifest stress option is disabled in routine CI because of its I/O cost. A separate `CPCP_ENABLE_LARGE_FILE_TESTS` option enables a real sparse file larger than 4 GiB with 64 MiB chunks, backup, deep verification, and restoration. It runs in the Ubuntu development CI job and the extended workflow. `CPCP_ENABLE_PROCESS_KILL_TESTS` enables the forced process-termination recovery test on a native filesystem.
 
 ## License
 

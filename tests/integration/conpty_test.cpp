@@ -163,6 +163,7 @@ int run(
     AttributeList attributes;
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
     attributes.value = reinterpret_cast<PPROC_THREAD_ATTRIBUTE_LIST>(attribute_storage.data());
     startup.lpAttributeList = attributes.value;
     if (!InitializeProcThreadAttributeList(attributes.value, 1, 0, &attribute_bytes)) {

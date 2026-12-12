@@ -508,7 +508,7 @@ Main and summary objects must authenticate the same repository UUID, snapshot UU
 
 ### 9.4 Paths
 
-Snapshot paths use a portable, UTF-8 representation with `/` separators and preserve the original Unicode code points without normalization. Paths must be relative to a declared root and must not contain absolute prefixes, drive substitutions, `..` components, or empty components.
+Snapshot paths use a portable, UTF-8 representation with `/` separators and preserve the original Unicode code points without normalization. Paths must be relative to a declared root and must not contain absolute prefixes, drive substitutions, `..` components, or empty components. Windows command-line arguments are captured through `GetCommandLineW` and `CommandLineToArgvW` and converted strictly to UTF-8, so path selectors and source arguments never depend on the active ANSI code page.
 
 On POSIX systems, initial releases may reject filenames that cannot be represented as valid UTF-8, but must do so explicitly and never substitute lossy names. Restoration must additionally detect target-platform reserved names, invalid characters, case collisions, and path-length failures.
 

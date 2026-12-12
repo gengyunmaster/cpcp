@@ -38,10 +38,14 @@ target_link_libraries(cpcp_domain PUBLIC nlohmann_json::nlohmann_json zstd::libz
 add_library(cpcp_platform STATIC
     src/platform/binary_file.cpp
     src/platform/cancellation.cpp
+    src/platform/command_line.cpp
     src/platform/console.cpp
     src/platform/lock.cpp
 )
 target_link_libraries(cpcp_platform PUBLIC cpcp_domain)
+if(WIN32)
+    target_link_libraries(cpcp_platform PRIVATE shell32)
+endif()
 target_compile_definitions(cpcp_platform INTERFACE
     CPCP_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
 )

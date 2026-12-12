@@ -54,6 +54,12 @@ TEST_CASE("snapshot path indexes externally sort and query keyed metadata") {
         metadata.mtime_seconds = -static_cast<std::int64_t>(value);
         metadata.mtime_nanoseconds = static_cast<std::uint32_t>(value % 1000);
         metadata.file_id.fill(static_cast<std::byte>(value % 256));
+        cpcp::domain::NativeMetadata native;
+        native.has_creation_time = true;
+        native.creation_seconds = static_cast<std::int64_t>(value);
+        native.creation_nanoseconds = static_cast<std::uint32_t>(value % 1000);
+        native.attributes = static_cast<std::uint32_t>(value);
+        metadata.native = native;
         REQUIRE(index.add(root, "file-" + std::to_string(value), metadata));
     }
     REQUIRE(index.finish());
@@ -66,6 +72,11 @@ TEST_CASE("snapshot path indexes externally sort and query keyed metadata") {
         REQUIRE(metadata->size == static_cast<std::uint64_t>(value));
         REQUIRE(metadata->mtime_seconds == -static_cast<std::int64_t>(value));
         REQUIRE(metadata->mtime_nanoseconds == static_cast<std::uint32_t>(value % 1000));
+        REQUIRE(metadata->native.has_value());
+        REQUIRE(metadata->native->has_creation_time);
+        REQUIRE(metadata->native->creation_seconds == static_cast<std::int64_t>(value));
+        REQUIRE(metadata->native->creation_nanoseconds == static_cast<std::uint32_t>(value % 1000));
+        REQUIRE(metadata->native->attributes == static_cast<std::uint32_t>(value));
     }
     REQUIRE_FALSE(index.find(root, "missing").value().has_value());
     root.fill(std::byte{8});

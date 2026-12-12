@@ -204,6 +204,7 @@ SnapshotPathMetadata file_metadata(
     result.mtime_nanoseconds = metadata.mtime_nanoseconds;
     result.mode = metadata.mode;
     result.file_id = file_id;
+    result.native = metadata.native;
     return result;
 }
 

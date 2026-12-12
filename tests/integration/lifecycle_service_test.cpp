@@ -227,6 +227,7 @@ TEST_CASE("retention pruning is confirmed, non-destructive, and session aware") 
     std::ifstream restored(root / "restored" / "source" / "a.txt");
     std::string contents;
     restored >> contents;
+    restored.close();
     REQUIRE(contents == "second");
 
     cpcp::application::BackupOptions interrupted;

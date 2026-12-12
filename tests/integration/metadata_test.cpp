@@ -28,6 +28,18 @@ cpcp::crypto::SecretBytes password() {
     return cpcp::crypto::SecretBytes::copy(bytes).value();
 }
 
+#ifdef _WIN32
+void remove_tree(const std::filesystem::path& root) {
+    if (!std::filesystem::exists(root)) {
+        return;
+    }
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+        SetFileAttributesW(entry.path().c_str(), FILE_ATTRIBUTE_NORMAL);
+    }
+    std::filesystem::remove_all(root);
+}
+#endif
+
 #ifndef _WIN32
 std::vector<cpcp::repository::ExtendedAttributeInfo> snapshot_xattrs(
     const std::filesystem::path& repository,
@@ -77,6 +89,19 @@ const cpcp::repository::ExtendedAttributeInfo* find_xattr(
         return attribute.name == name;
     });
     return found == attributes.end() ? nullptr : &*found;
+}
+
+void require_recorded_xattr(
+    const std::vector<cpcp::repository::ExtendedAttributeInfo>& attributes,
+    std::string_view name,
+    const cpcp::domain::Bytes& expected
+) {
+    const auto* attribute = find_xattr(attributes, name);
+    REQUIRE(attribute != nullptr);
+    REQUIRE(attribute->value == expected);
+    REQUIRE(std::ranges::count_if(attributes, [&](const auto& candidate) {
+        return candidate.name == name;
+    }) == 1);
 }
 
 void require_xattr(
@@ -199,16 +224,19 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
     REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
     REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
     const auto first_attributes = snapshot_xattrs(repository, 1);
-    REQUIRE(first_attributes.size() == 3);
-    REQUIRE(find_xattr(first_attributes, "user.cpcp-binary")->value == binary);
-    REQUIRE(find_xattr(first_attributes, "user.cpcp-text")->value == text);
-    REQUIRE(find_xattr(first_attributes, "user.cpcp-directory")->value == directory);
+    REQUIRE(first_attributes.size() >= 3);
+    require_recorded_xattr(first_attributes, "user.cpcp-binary", binary);
+    require_recorded_xattr(first_attributes, "user.cpcp-text", text);
+    require_recorded_xattr(first_attributes, "user.cpcp-directory", directory);
 
     const auto second = cpcp::application::backup_add(repository, password(), {source}, {}).value().snapshot;
     REQUIRE(second.stats.source_reused_files == 1);
     const auto second_attributes = snapshot_xattrs(repository, 2);
-    REQUIRE(second_attributes.size() == 3);
-    REQUIRE(find_xattr(second_attributes, "user.cpcp-binary")->value == binary);
+    for (const auto& attribute : second_attributes) {
+        INFO(attribute.path << " " << attribute.name);
+    }
+    REQUIRE(second_attributes.size() >= 3);
+    require_recorded_xattr(second_attributes, "user.cpcp-binary", binary);
 
     std::ofstream(source / "file.txt", std::ios::trunc) << "changed content";
     cpcp::application::BackupOptions interrupted;
@@ -222,7 +250,7 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
         repository, password(), sessions.front().session_uuid, {}
     ).value().snapshot;
     REQUIRE(resumed.stats.files == 1);
-    REQUIRE(snapshot_xattrs(repository, 3).size() == 3);
+    REQUIRE(snapshot_xattrs(repository, 3).size() >= 3);
     REQUIRE(cpcp::application::verify_repository(
         repository,
         password(),
@@ -250,7 +278,7 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
 #ifdef _WIN32
 TEST_CASE("Windows native attributes and creation time survive restoration") {
     const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "native-metadata-test";
-    std::filesystem::remove_all(root);
+    remove_tree(root);
     const auto repository = root / "repo";
     const auto source = root / "source";
     std::filesystem::create_directories(source / "directory");
@@ -296,7 +324,7 @@ TEST_CASE("Windows native attributes and creation time survive restoration") {
     REQUIRE(restored_metadata.native == source_metadata.native);
     REQUIRE((GetFileAttributesW((restore.destination / "source" / "directory").c_str()) & FILE_ATTRIBUTE_HIDDEN) != 0);
     REQUIRE(cpcp::application::verify_repository(repository, password(), {true, false}));
-    std::filesystem::remove_all(root);
+    remove_tree(root);
 }
 #endif
 

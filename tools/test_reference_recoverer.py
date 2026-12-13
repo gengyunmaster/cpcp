@@ -110,6 +110,17 @@ def main():
         test.recover(multi_slot, recovery)
         assert (multi_slot / "source" / "a.txt").read_bytes() == b"hello"
 
+        other_repo = test.root / "other-repo"
+        test.run(test.cpcp, "repo", "init", str(other_repo),
+                 "--password-file", str(test.password),
+                 "--kdf-memory", "8MiB", "--kdf-iterations", "1",
+                 "--chunk-size", "1MiB")
+        backup_config = test.repo / "cpcp.config.backup.json"
+        original_config = backup_config.read_bytes()
+        backup_config.write_bytes((other_repo / "cpcp.config.json").read_bytes())
+        test.recover(test.root / "divergent-config", expected=4)
+        backup_config.write_bytes(original_config)
+
         wrong = test.root / "wrong-password.txt"
         wrong.write_text("wrong password\n", encoding="utf-8")
         os.chmod(wrong, 0o600)

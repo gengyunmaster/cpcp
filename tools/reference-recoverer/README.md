@@ -11,12 +11,12 @@ python3 tools/reference-recoverer/cpcp_recover.py \
   --password-file /path/to/password-file
 ```
 
-Use `--generation N` to select a specific snapshot instead of the latest one.
+Use `--generation N` to select a specific snapshot instead of the latest one. A partial snapshot additionally requires `--allow-partial`; the recoverer never silently falls back to an older snapshot.
 
 The recoverer:
 
 - unlocks Argon2id password slots and validates configuration authentication;
-- validates snapshot summaries, full secretstream manifests, file identities, and chunk metadata before writing output;
+- validates configuration-replica identity and revision consistency, snapshot summaries, known record types, safe paths, selection statistics, full secretstream manifests, file identities, and bounded chunk envelopes before writing output;
 - decrypts chunks with XChaCha20-Poly1305 and verifies every chunk ID;
 - reconstructs regular files and baseline mode and mtime metadata;
 - reads newer native and extended-attribute records without applying them; this is not a complete platform-metadata restoration tool;

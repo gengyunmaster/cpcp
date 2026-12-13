@@ -266,9 +266,21 @@ def load_config(repository, password):
             continue
     if not candidates:
         raise RecoverError(5, "no configuration replica could be unlocked")
+    reference = candidates[0][0]
+    reference_master = candidates[0][1]
+    for config, master in candidates[1:]:
+        if (config["repository_uuid"] != reference["repository_uuid"]
+                or config["format_version"] != reference["format_version"]
+                or config["chunk_size"] != reference["chunk_size"]
+                or config["created_at"] != reference["created_at"]
+                or not hmac.compare_digest(master, reference_master)):
+            integrity("configuration replicas describe different repositories")
+        if config["revision"] == reference["revision"] and config != reference:
+            integrity("configuration replicas diverge at one revision")
     candidates.sort(key=lambda item: int(item[0]["revision"]), reverse=True)
     config, master = candidates[0]
-    return config, master, len(candidates) != 2
+    degraded = len(candidates) != 2 or candidates[0][0]["revision"] != candidates[1][0]["revision"]
+    return config, master, degraded
 
 
 def summary_aad(context):
@@ -411,6 +423,8 @@ class MainReader:
             return None
         header = read_exact(self.file, 13)
         index, record_type, length = struct.unpack("<QBI", header)
+        if record_type not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 255}:
+            integrity("unknown snapshot record type")
         if length < 17 or length > 1024 * 1024 + 17:
             integrity("snapshot frame exceeds the size limit")
         if index != self.index:
@@ -500,7 +514,7 @@ def chunk_path(repository, chunk_id):
     return repository / "chunks" / value[:2] / value[2:4] / value
 
 
-def read_chunk(repository, repository_uuid, key, id_key, descriptor):
+def read_chunk(repository, repository_uuid, key, id_key, descriptor, chunk_size):
     chunk_id, plain_length, stored_length, format_version, encoding = descriptor
     path = chunk_path(repository, chunk_id)
     if not path.is_file() or path.is_symlink() or path.stat().st_size != stored_length:
@@ -510,14 +524,17 @@ def read_chunk(repository, repository_uuid, key, id_key, descriptor):
         if prefix[:4] != b"CPCK":
             integrity("invalid chunk envelope")
         version, content_encoding = struct.unpack("<HH", prefix[4:])
-        if version != format_version or content_encoding != encoding or encoding > 1:
+        if (version not in (1, 2) or version != format_version
+                or content_encoding != encoding or encoding > 1
+                or plain_length == 0 or plain_length > chunk_size):
             integrity("unsupported or inconsistent chunk envelope")
         if struct.unpack("<Q", read_exact(stream, 8))[0] != plain_length:
             integrity("chunk plaintext length mismatch")
         encoded_length = plain_length
         if version == 2:
             encoded_length = struct.unpack("<Q", read_exact(stream, 8))[0]
-        if stored_length != (56 if version == 1 else 64) + encoded_length:
+        if (encoded_length > chunk_size + chunk_size // 8 + 1024
+                or stored_length != (56 if version == 1 else 64) + encoded_length):
             integrity("chunk encoded length mismatch")
         nonce = read_exact(stream, 24)
         ciphertext = read_exact(stream, encoded_length + 16)
@@ -550,6 +567,8 @@ def read_chunk(repository, repository_uuid, key, id_key, descriptor):
             raise RecoverError(4, "invalid zstd chunk") from error
         if len(plaintext) != plain_length:
             integrity("decompressed chunk length mismatch")
+    elif len(plaintext) != plain_length:
+        integrity("uncompressed chunk length mismatch")
     if hmac_sha256(id_key, b"cpcp.chunk.v1" + u64(len(plaintext)) + plaintext) != chunk_id:
         integrity("chunk content ID mismatch")
     return plaintext
@@ -568,8 +587,9 @@ def validate_manifest(summary, snapshot_key, id_key, chunk_key, deep=False):
         integrity("invalid snapshot root collection")
     if len({root["uuid"] for root in roots}) != len(roots) or len({root["label"] for root in roots}) != len(roots):
         integrity("duplicate snapshot root identity")
-    if any(root["index"] != index for index, root in enumerate(roots)):
-        integrity("noncontiguous snapshot root indices")
+    if (any(root["index"] != index for index, root in enumerate(roots))
+            or any(not safe_label(root["label"]) for root in roots)):
+        integrity("invalid snapshot root identity")
 
     reader = MainReader(summary["main_path"], snapshot_key, context_from_json(summary))
     current = None
@@ -583,6 +603,10 @@ def validate_manifest(summary, snapshot_key, id_key, chunk_key, deep=False):
     symlinks = 0
     logical_bytes = 0
     chunk_references = 0
+    policy_skips = 0
+    failures = 0
+    metadata_warnings = 0
+    last_completed = None
     while True:
         record = reader.next()
         if record is None:
@@ -602,7 +626,8 @@ def validate_manifest(summary, snapshot_key, id_key, chunk_key, deep=False):
                     or header.get("parent_uuid") != summary.get("parent_uuid")
                     or header.get("parent_summary_digest") != summary.get("parent_summary_digest")
                     or header.get("tag") != summary.get("tag")
-                    or header.get("selection", {}) != summary.get("selection_policy", {})):
+                    or header.get("selection", {}) != summary.get("selection_policy", {})
+                    or header.get("compression") != summary.get("compression")):
                 integrity("snapshot header semantics mismatch")
             header_seen = True
         elif record_type == 3:
@@ -619,7 +644,9 @@ def validate_manifest(summary, snapshot_key, id_key, chunk_key, deep=False):
             if current is not None or not header_seen or root_count != len(roots):
                 integrity("nested or misordered file header")
             current = parse_json(payload)
-            if current.get("schema") != "cpcp.file.v1" or current["root"] not in {root["index"] for root in roots}:
+            if (current.get("schema") != "cpcp.file.v1"
+                    or current["root"] not in {root["index"] for root in roots}
+                    or not safe_relative(current["path"], allow_empty=False)):
                 integrity("invalid file header")
             identity = FileIdentity(
                 id_key,
@@ -644,7 +671,7 @@ def validate_manifest(summary, snapshot_key, id_key, chunk_key, deep=False):
                 identity.append(descriptor)
                 chunk_references += 1
                 if deep:
-                    read_chunk(summary["repository"], bytes.fromhex(summary["repository_uuid"]), chunk_key, id_key, descriptor)
+                    read_chunk(summary["repository"], bytes.fromhex(summary["repository_uuid"]), chunk_key, id_key, descriptor, summary["chunk_size"])
                 else:
                     inspect_chunk(summary["repository"], descriptor)
         elif record_type == 6:
@@ -657,18 +684,64 @@ def validate_manifest(summary, snapshot_key, id_key, chunk_key, deep=False):
                 integrity("file identity mismatch")
             files += 1
             logical_bytes += int(current["size"])
+            last_completed = current
             current = None
             identity = None
+        elif record_type in (7, 8):
+            entry = parse_json(payload)
+            expected_schema = "cpcp.policy-skip.v1" if record_type == 7 else "cpcp.failure.v1"
+            if (current is not None or root_count != len(roots)
+                    or entry.get("schema") != expected_schema
+                    or entry["root"] not in {root["index"] for root in roots}
+                    or not safe_relative(entry["path"])):
+                integrity("invalid selection record")
+            policy_skips += record_type == 7
+            failures += record_type == 8
+            last_completed = None
         elif record_type == 9:
             directory = parse_json(payload)
-            if current is not None or not header_seen or root_count != len(roots) or directory["root"] not in {root["index"] for root in roots}:
+            if (current is not None or not header_seen or root_count != len(roots)
+                    or directory.get("schema") != "cpcp.directory.v1"
+                    or directory["root"] not in {root["index"] for root in roots}
+                    or not safe_relative(directory["path"])):
                 integrity("invalid directory record")
             directories += 1
+            last_completed = None
         elif record_type == 10:
             link = parse_json(payload)
-            if current is not None or not header_seen or root_count != len(roots) or link["root"] not in {root["index"] for root in roots}:
+            if (current is not None or not header_seen or root_count != len(roots)
+                    or link.get("schema") != "cpcp.symlink.v1"
+                    or link["root"] not in {root["index"] for root in roots}
+                    or not safe_relative(link["path"], allow_empty=False)
+                    or not link["target"] or "\0" in link["target"]):
                 integrity("invalid symlink record")
             symlinks += 1
+            last_completed = None
+        elif record_type == 11:
+            ownership = parse_json(payload)
+            if (last_completed is None or ownership.get("schema") != "cpcp.ownership.v1"
+                    or ownership["root"] != last_completed["root"]
+                    or ownership["path"] != last_completed["path"]
+                    or ownership["mode"] != last_completed["mode"]):
+                integrity("invalid ownership record")
+            last_completed = None
+        elif record_type == 12:
+            attribute = parse_json(payload)
+            if (current is not None or attribute.get("schema") != "cpcp.xattr.v1"
+                    or attribute["root"] not in {root["index"] for root in roots}
+                    or not safe_relative(attribute["path"], allow_empty=False)):
+                integrity("invalid extended attribute record")
+            name = bytes.fromhex(attribute["name"])
+            value = bytes.fromhex(attribute["value"])
+            if not 1 <= len(name) <= 255 or b"\0" in name or len(value) > 256 * 1024:
+                integrity("invalid extended attribute bounds")
+        elif record_type == 13:
+            warning = parse_json(payload)
+            if (current is not None or warning.get("schema") != "cpcp.metadata-warning.v1"
+                    or warning["root"] not in {root["index"] for root in roots}
+                    or not safe_relative(warning["path"]) or not warning["reason"]):
+                integrity("invalid metadata warning record")
+            metadata_warnings += 1
         elif record_type == 255:
             final = parse_json(payload)
             if current is not None or not context_seen or not header_seen or root_count != len(roots):
@@ -681,8 +754,14 @@ def validate_manifest(summary, snapshot_key, id_key, chunk_key, deep=False):
             or int(stats.get("symlinks", "0")) != symlinks
             or int(stats["logical_bytes"]) != logical_bytes
             or int(stats["chunk_references"]) != chunk_references
-            or int(stats["new_chunks"]) + int(stats["deduplicated_chunks"]) != chunk_references):
-        integrity("snapshot entry statistics mismatch")
+            or int(stats["new_chunks"]) + int(stats["deduplicated_chunks"]) != chunk_references
+            or int(stats.get("metadata_warnings", "0")) != metadata_warnings
+            or (summary["status"] == "complete" and failures != 0)
+            or (summary["status"] == "partial" and failures == 0)
+            or ("selection" in stats
+                and (int(stats["selection"]["policy_skipped_entries"]) != policy_skips
+                     or int(stats["selection"]["failed_entries"]) != failures))):
+        integrity("snapshot entry or selection statistics mismatch")
     digest, stored_length = reader.finish()
     if digest.hex() != summary["main"]["digest"] or stored_length != int(summary["main"]["stored_length"]):
         integrity("snapshot main digest or length mismatch")
@@ -795,7 +874,7 @@ def restore(summary, snapshot_key, id_key, chunk_key, destination):
                         item.get("version", 1),
                         item.get("encoding", 0),
                     )
-                    plaintext = read_chunk(summary["repository"], bytes.fromhex(summary["repository_uuid"]), chunk_key, id_key, descriptor)
+                    plaintext = read_chunk(summary["repository"], bytes.fromhex(summary["repository_uuid"]), chunk_key, id_key, descriptor, summary["chunk_size"])
                     identity.append(descriptor)
                     output.write(plaintext)
             elif record_type == 6:

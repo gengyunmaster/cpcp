@@ -120,7 +120,7 @@ Snapshot streams use `crypto_secretstream_xchacha20poly1305` with a fresh 24-byt
 || record_type_u8[1]
 ```
 
-Session spools use the same field layout with domain `cpcp.spool.v1`; snapshot UUID and lineage UUID fields carry session and spool UUIDs respectively in the experimental prototype.
+Session spools use the same field layout with domain `cpcp.spool.v1`; snapshot UUID and lineage UUID fields carry the spool UUID in both positions. The outer snapshot envelope additionally carries the session UUID explicitly.
 
 Record types are:
 
@@ -205,7 +205,7 @@ Validation covers independent content-ID and AEAD vectors, key separation, conti
 
 Core version 1 includes strict bounded JSON record batches, authenticated configuration replicas and password slots, self-describing chunk envelopes, snapshot context records, authenticated summary sidecars, maintenance transition records, and idempotent snapshot finalization.
 
-Journal and resume formats, validation-cache formats, retention metadata, and packed objects remain separately versioned feature work rather than hidden changes to this core format.
+Journal and resume formats, validation caches, retention metadata, and any future packed objects are versioned independently rather than hidden changes to this core format. The implemented journal and cache formats are specified in `JOURNAL_FORMAT.md` and `VALIDATION_CACHE_FORMAT.md`; packed objects are not implemented.
 
 ## 8. Selection-policy and tag extensions
 

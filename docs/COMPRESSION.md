@@ -23,7 +23,7 @@ The stored length is `64 + encoded_length`. AAD is:
 || plaintext_length_u64_le || content_encoding_u16_le || encoded_length_u64_le
 ```
 
-zstd uses compression level 3 and is selected only when it is smaller than the original bytes. Otherwise encoding `none` is used. Decryption authenticates before decompression. Decompression is bounded by the authenticated expected plaintext length and is followed by plaintext-length and content-ID verification.
+For file-content chunks, the current default is `auto` with zstd level 22. Users can select levels from 1 through `ZSTD_maxCLevel()`, disable attempts with `--compression=off`, or apply ordered root-relative path rules. Compression is selected only when it is smaller than the original bytes; otherwise encoding `none` is used. The requested level is not part of plaintext identity, and a healthy existing object is reused without recompression. Decryption authenticates before decompression. Decompression is bounded by the authenticated expected plaintext length and is followed by plaintext-length and content-ID verification.
 
 Chunk descriptors in snapshot batches add numeric `version` and `encoding` fields. Older descriptors without them mean version 1 and encoding 0. Mixed v1/v2 repositories are supported for deduplication, validation, restore, and cache evidence.
 

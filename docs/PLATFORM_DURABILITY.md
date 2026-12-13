@@ -1,6 +1,6 @@
 # Platform Durability Contract
 
-> Status: M1 native conformance record
+> Status: Implemented platform contract, historical native observations, and current software-test scope
 
 This document distinguishes implementation intent from observed results. Passing an API call is not proof of physical durability. No entry implies protection against a device that ignores flush commands or corrupts data silently.
 
@@ -14,8 +14,8 @@ This document distinguishes implementation intent from observed results. Passing
 | Read-back | Read the complete object and compare or authenticate before publication | Native sequential reads with exact-length and trailing-data checks |
 | Publish immutable object | Atomic within one filesystem and never replace an existing destination | Linux `renameat2(RENAME_NOREPLACE)`; macOS `renamex_np(RENAME_EXCL)`; Windows `MoveFileExW(WRITE_THROUGH)` without replacement |
 | Directory synchronization | Request persistence of affected directory entries after publication | POSIX directory `fsync`; macOS `F_FULLFSYNC`; Windows `CreateFileW(GENERIC_WRITE, FILE_FLAG_BACKUP_SEMANTICS)` followed by `FlushFileBuffers` |
-| Configuration replacement | Complete old or new configuration, never a torn active file | Protocol and replica conformance tests remain M1 work |
-| Locking | Reliable lifecycle and writer exclusion for mutation | Not implemented in M0; required before repository mutation |
+| Configuration replacement | Complete old or new configuration, never a torn active file | Flushed temporary files, independent atomic replacement of two replicas, directory synchronization, authenticated revisions, and explicit repair |
+| Locking | Reliable lifecycle and writer exclusion for mutation | Shared lifecycle locks, exclusive backup-writer locks, exclusive maintenance locks, and a separate cache-writer lock; unsupported locking fails mutation |
 
 Unsupported operations return errors. The implementation must not replace no-replace publication with overwriting `rename`, and must not treat a directory flush as a substitute for flushing file contents.
 
@@ -70,7 +70,7 @@ Additional five-iteration Release probes compared candidate chunk-sized payloads
 | 8 MiB | 34,999,383 | 85,778,771 | 46,594,539 | 517,227 | 12,203,655 |
 | 16 MiB | 71,966,779 | 133,484,678 | 96,436,258 | 427,436 | 12,417,798 |
 
-This small virtualized-disk sample is insufficient to choose a production chunk size. Physical source and repository devices, small files, memory pressure, and CDC trade-offs remain M1b benchmark inputs.
+This small virtualized-disk sample is insufficient to choose a production chunk size. Physical source and repository devices, small files, memory pressure, and any future content-defined chunking design require separate benchmarks.
 
 ## 4. M1 verification record
 
@@ -90,11 +90,11 @@ These are software tests only. The project does not claim to have passed real-de
 
 | Platform and filesystem | File flush | No-replace publication | Directory sync | Forced crash | Status |
 | --- | --- | --- | --- | --- | --- |
-| Linux ext4, build environment | Passed | Passed | Passed | Not run | M1 native backup, restore, and recovery tests passed |
-| Linux XFS/Btrfs | Not run | Not run | Not run | Not run | Unverified |
-| Linux FAT/exFAT | Not run | Not run | Not run | Not run | Unverified; initialization must reject unmet capabilities |
-| macOS APFS | Code path only | Code path only | Code path only | Not run | Unverified |
-| Windows NTFS | Native probe enabled | Native probe enabled | Native probe enabled | Not run | Native CI exercises repository mutation; power-loss durability remains unverified |
+| Linux ext4, build environment | Passed | Passed | Passed | Forced process-termination recovery passed in CI | Native backup, restore, and recovery tests passed; no power-loss claim |
+| Linux XFS/Btrfs | Not separately qualified | Not separately qualified | Not separately qualified | Not separately qualified | Unverified for those filesystems |
+| Linux FAT/exFAT | Not separately qualified | Not separately qualified | Not separately qualified | Not separately qualified | Unverified; initialization rejects capabilities that fail the probe |
+| macOS, GitHub native CI | Native tests passed | Native tests passed | Native tests passed | Forced process-termination recovery passed in CI | Exact mount/device durability and power loss remain unverified |
+| Windows, GitHub native CI | Native tests passed | Native tests passed | Native tests passed | Forced process-termination recovery passed in CI | Native repository mutation is exercised; power-loss durability remains unverified |
 | Network filesystems | Not run | Not run | Not run | Not run | Unsupported until independently verified |
 
 ## 6. Windows safe restore traversal evaluation
@@ -109,20 +109,21 @@ Three implementation approaches were evaluated:
 
 Until one approach passes those tests, cpcp must not claim strong hostile-destination traversal protection on Windows. A conservative restore into a newly created destination with no concurrent untrusted writers is an acceptable explicitly documented fallback; silently following a reparse point is not.
 
-## 7. Conformance requirements before format freeze
+## 7. Ongoing conformance requirements
 
 - Run native tests on every declared filesystem and record OS, kernel, mount options, and storage class.
 - Exercise failure after each write, flush, publication, and directory-sync step.
 - Keep forced process-termination and reproducible simulated persistence schedules in software CI; neither is a real power-loss test.
 - Document forced power-loss methodology and results separately from automated tests.
-- Implement and test configuration replacement, lock scopes, cancellation, and read-only media behavior.
+- Maintain configuration replacement, lock-scope, cancellation, and read-only media tests as those implementations evolve.
 - Treat untested configurations as unverified rather than assigning them Linux ext4's result.
 
-## 8. M2–M3 verification record
+## 8. Historical M2–M3 verification record
 
 - The completed M2 push passed all eight GitHub Actions jobs: Ubuntu, Windows MinGW, and macOS Debug/Release, plus ASan/UBSan and TSan.
 - The M3 local Release suite passed 99/99 tests, including independent Python recovery, multi-slot configuration, compression, retention, metadata, and restore-planning tests.
 - A real sparse file larger than 4 GiB passed backup, deep verification, and restoration with 64 MiB chunks.
 - The synthetic manifest test authenticated more than 2 GiB of logical JSON while CPZ1 reduced its physical size substantially; the assertion measures logical and stored sizes separately.
-- Local TSan execution remains unreliable in this environment because test discovery terminates with `unexpected memory mapping`. This is not marked as a native TSan pass; GitHub's TSan job remains the authoritative runtime check.
 - Native Windows repository mutation uses directory-handle `FlushFileBuffers` and is covered by native CI. Cross-platform CI results do not turn unmeasured power-loss behavior into a durability guarantee.
+
+The counts above belong to historical milestones and are not a current-HEAD test inventory. Current CI runs the native suites, cppcheck, ASan/UBSan, TSan, independent recovery, and forced process-termination recovery; scheduled extended tests cover large files and multi-gigabyte manifests. None of these is a real-device disconnect or power-loss test.

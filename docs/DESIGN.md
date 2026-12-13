@@ -207,7 +207,7 @@ Invalid entries must never be used. Deleting the entire cache only causes revali
 
 ### 6.5 Incremental complexity
 
-Under the standard policy and after incremental source scanning is implemented, source-content reads are proportional to changed content, and full repository-object content reads are proportional to new objects or objects lacking acceptable evidence. These statements exclude mandatory metadata work.
+Under the standard policy with incremental source scanning enabled, source-content reads are proportional to changed content, and full repository-object content reads are proportional to new objects or objects lacking acceptable evidence. These statements exclude mandatory metadata work.
 
 Every distinct reference in the new snapshot receives a current metadata existence, type, and stored-length check, so repository metadata operations remain O(total distinct referenced chunks). Accepting base-snapshot evidence also requires one full authenticated base-manifest pass and a disk-backed evidence index, which is O(base snapshot metadata). Secretstream requires a full selected-manifest validation pass before check, entry browsing, or selective restore can act on its records.
 
@@ -248,6 +248,8 @@ The initial layout is:
   cpcp.config.json
   cpcp.config.backup.json
   lock
+  backup.lock
+  cache.lock
   chunks/
     ab/cd/<64-lowercase-hex-content-id>
   snapshots/
@@ -264,7 +266,7 @@ The initial layout is:
   trash/
 ```
 
-`trash/` is used once deletion and garbage collection are implemented. It is not required for the first append-only release. `cache/` is disposable and may be absent or removed between invocations; prior snapshot evidence remains available without it.
+`trash/` holds retired snapshot pairs and unreachable chunks pending explicit grace expiry. `cache/` is disposable and may be absent or removed between invocations; prior snapshot evidence remains available without it.
 
 There is no mutable `current` pointer. The latest snapshot is derived from authenticated snapshot metadata, not trusted from a filename alone.
 
@@ -300,7 +302,7 @@ For read-only media, read-only commands first attempt the shared lock without cr
 - the fixed chunk size and content-ID algorithm;
 - the authenticated-encryption suite and an authenticated feature-version map for independently versioned journals, caches, retention metadata, and packed objects;
 - password key slots, each with its own Argon2id parameters, salt, wrapped master key, and nonce;
-- future recovery-key slots using the same versioned envelope model;
+- password and high-entropy recovery-key slots using the same versioned envelope model;
 - a configuration authentication tag covering the canonical security-relevant configuration, including the storage epoch and key slots.
 
 The chunk size, repository UUID, and content-ID algorithm are immutable after initialization. The storage epoch changes only through an explicit storage-replacement or recovery operation that updates the authenticated configuration and invalidates prior verification evidence. Epoch rotation does not change object encryption and does not require rewrapping every key slot. A format migration creates a new format version rather than silently changing these assumptions.
@@ -374,7 +376,7 @@ Key slots allow later recovery-key support without changing the data-encryption 
 
 Every key-slot mutation must leave at least one verified usable slot capable of unwrapping the same MK. Adding a slot validates its wrapped MK before either configuration replica changes. Removing the authenticated or last remaining slot is refused unless another slot has been positively verified. As with password changes, removing a slot does not revoke copies of older configurations.
 
-Argon2id parameters are stored per slot. Defaults should be calibrated against documented time and memory targets during initialization, with a conservative minimum and an upper resource limit. cpcp must not silently lower the selected parameters on failure. Parameters calibrated on a high-memory machine may be unusable on another machine; unlocking then fails with the required resources and remedy. Users can choose conservative values with `repo init --kdf-memory` and `--kdf-iterations`, or deliberately rewrap a slot with different parameters through `repo passwd` on a machine that can unlock it. No unauthenticated runtime override can downgrade the KDF.
+Argon2id parameters are stored per slot. Defaults should be calibrated against documented time and memory targets during initialization, with a conservative minimum and an upper resource limit. cpcp must not silently lower the selected parameters on failure. Parameters calibrated on a high-memory machine may be unusable on another machine; unlocking then fails with the required resources and remedy. Users choose conservative values with `repo init --kdf-memory` and `--kdf-iterations`. Current `repo passwd` preserves the authenticated slot's KDF parameters and does not provide a parameter-changing option. No unauthenticated runtime override can downgrade the KDF.
 
 ### 8.3 Content IDs and domain separation
 
@@ -427,7 +429,7 @@ Passwords must never be accepted through a command-line argument or logged. Supp
 - `--password-file <path>` with documented newline handling and permission checks where the platform supports them;
 - `--password-fd <fd>` for scripted input without a temporary file.
 
-A general `CPCP_PASSWORD` environment variable is intentionally omitted because environment exposure is difficult to reason about across platforms. `CPCP_PASSWORD_FILE` may be supported as an explicit configuration convenience.
+A general `CPCP_PASSWORD` environment variable is intentionally omitted because environment exposure is difficult to reason about across platforms. `CPCP_PASSWORD_FILE` is supported as an explicit configuration convenience.
 
 `--password-fd` has platform-specific semantics. On POSIX it is an inherited file descriptor. On Windows it is a C runtime descriptor backed by an explicitly inheritable OS handle, not a numeric `HANDLE` value; the parent is responsible for handle inheritance and the integration tests must cover it. Unsupported inheritance configurations fail rather than hanging or reading from an unintended stream.
 
@@ -482,7 +484,7 @@ The main snapshot is a `crypto_secretstream_xchacha20poly1305` stream. Each fram
 
 Fields known only after processing, such as status and verification counts, occur in the final record rather than the stream header. The sidecar repeats the values needed for selection and is written only after the complete main stream has been verified. Publishing the sidecar is the snapshot's commit point; a main stream without its sidecar is unpublished temporary state.
 
-The initial record payloads use bounded JSON batches. Batch-level compression flags are present in version 1, with `none` required initially and zstd permitted once implemented. Content IDs use a canonical compact string encoding inside manifests and lowercase hex for external object names and CLI output.
+The record payloads use bounded JSON batches. Chunk batches may use the authenticated `CPZ1` zstd envelope described in `docs/COMPRESSION.md`; other record types remain uncompressed JSON. Content IDs use canonical lowercase hexadecimal strings inside manifests, external object names, and CLI output.
 
 C++ parsing uses a bounded SAX-style reader with explicit depth, string, number, record, and batch limits. Duplicate object keys, invalid UTF-8, non-canonical numbers, and unexpected trailing values are rejected. A whole-snapshot JSON DOM is prohibited. The Python recoverer applies equivalent duplicate-key, depth, and size checks rather than relying on default `json.loads()` behavior.
 
@@ -646,7 +648,7 @@ Chunk-level resume avoids serializing cipher and hash states and bounds the work
 
 `Ctrl-C` sets an atomic notification flag through a platform-appropriate mechanism. The main loop normally stops at a chunk boundary, leaves previously published objects intact, preserves useful journal state when available, removes the active temporary file when safe, and returns exit code 130. Before journals are introduced, cancellation leaves safely restartable temporary state rather than claiming resumability.
 
-A blocking kernel read, write, or flush may never reach that boundary. Windows implementations use overlapped operations and `CancelIoEx` where supported. POSIX local-file I/O has no universal reliable cancellation or timeout contract; worker isolation, mount or device timeouts, and a final process-termination fallback are platform-specific measures. `--io-timeout` applies only where the native operation supports it and its limitations are documented. A second interrupt may request immediate process termination without cleanup because the publication protocol already makes temporary remnants safe. cpcp must not promise cancellation of an uninterruptible kernel sleep.
+A blocking kernel read, write, or flush may never reach that boundary. The current native backend uses synchronous `ReadFile`, `WriteFile`, and `FlushFileBuffers` on Windows and blocking file operations on POSIX; it does not claim overlapped cancellation, `CancelIoEx`, or an `--io-timeout` option. A hung kernel operation can therefore delay cancellation indefinitely. Terminating the process is the operator's fallback because the publication protocol makes temporary remnants safe. cpcp must not promise cancellation of an uninterruptible kernel sleep.
 
 Signal handlers and console-control handlers must not perform allocation, logging, filesystem operations, or cryptographic work.
 
@@ -657,7 +659,7 @@ A failed object validation never triggers automatic deletion or renaming during 
 M1b provides an explicit `repo quarantine <object>` operation:
 
 - require authentication, exclusive lifecycle and writer locks, `--dry-run` or `--yes`, and a stable object selector such as `chunk:<id>` or `snapshot:<id>`;
-- report every retained snapshot known to reference the object;
+- preserve the object for diagnosis and leave detection of affected historical snapshots to verification, without requiring a potentially damaged manifest inventory to be readable before containment;
 - for a logical snapshot selector, quarantine its summary first to withdraw publication and then move its associated main stream; crash recovery resumes that sequence and never leaves a quarantined main stream actively selected;
 - move the object unchanged into `quarantine/` with the immutable publication and directory-sync protocol;
 - record the reason, original and quarantine locations, and transition state in a versioned authenticated maintenance record flushed before the first move; recovery completes the withdrawal sequence rather than rolling objects back automatically;
@@ -723,9 +725,9 @@ Results use explicit statuses such as:
 - `verified`;
 - `skipped` for an authenticated policy exclusion;
 - `unreadable`;
-- `unsupported`;
-- `unknown` when a required comparison input such as a timestamp is unavailable, with a reason rather than a false match;
-- `repository-damaged`.
+- `unsupported`.
+
+A required input that cannot be read produces `unreadable` or a command error rather than a false match. Repository payload damage aborts the check with integrity exit code 4 before a successful comparison report; it is not represented as a successful `repository-damaged` entry.
 
 Recursive comparison uses the union of source and snapshot entries so that added and deleted paths are both detected. `--changes-only` suppresses `metadata-match`, `content-match`, and `verified` entries in human, JSON, and NDJSON output while preserving the full comparison, summary counts, and exit status; JSON and NDJSON reports set `changes_only` so an empty filtered list cannot be mistaken for an unexecuted comparison. By default, a source absolute path is mapped through the snapshot's original root paths. To validate a restored or relocated tree, `backup check <local-directory> --root index:<n>` treats that directory as the selected snapshot root; `--path <relative-path>` can narrow the comparison. This mapping is explicit and does not depend on the original absolute path still existing.
 
@@ -743,8 +745,9 @@ The default verification level checks:
 - complete snapshot stream authentication through `FINAL`, final-record semantics, sidecar ciphertext-digest validation, and schema validity;
 - duplicate or inconsistent generations;
 - available parent-link consistency;
-- no-follow presence, regular-file type, exact stored-length, and basic structural checks for referenced chunks;
-- session and temporary-state classification without modifying it.
+- no-follow presence, regular-file type, and exact stored-length checks for referenced chunks. Default verification does not read or authenticate every chunk payload; use `--deep` for that scope.
+
+Verification leaves session, journal, cache, and temporary state untouched. `backup status` lists resumable sessions; `repo stats` separately counts session, cache, quarantine, and trash files.
 
 `repo verify --deep` additionally reads, authenticates, decodes, and recomputes content IDs for every distinct chunk reachable from retained snapshots, bypassing prior validation evidence. Its report states exactly which snapshots and objects were checked. Orphan detection is reported separately from corruption.
 
@@ -969,7 +972,7 @@ cpcp repo prune --keep-last 10 --keep-daily 7 --dry-run
 cpcp repo prune --keep-last 10 --keep-daily 7 --yes
 ```
 
-Commands beyond the initial milestone are shown to establish naming and compatibility direction, not to imply that all features will be implemented at once.
+The examples above describe implemented commands. Use the command's `--help` output for the complete current option set; uncommon maintenance operations are intentionally secondary to the ordinary backup and restore workflow.
 
 ### 13.4 JSON contracts
 
@@ -1007,7 +1010,7 @@ JSON consumers differ in integer precision. Signed and unsigned 64-bit values su
 
 cpcp uses modern standard C++ with no unnecessary compiler extensions. The initial target is **C++23**, adopting newer standardized features deliberately as the toolchain baseline advances; novelty alone is not a reason to use a feature.
 
-Domain and application interfaces use a project-defined `Result<T>` alias and stable `Error` type. The alias maps to `std::expected` when every supported toolchain provides it reliably and otherwise to a locked compatible implementation such as `tl::expected`. Repository logic does not depend directly on one vendor's expected API.
+Domain and application interfaces use the project-defined `Result<T>` alias and stable `Error` type. The supported C++23 toolchains provide `std::expected`, so the current alias maps directly to it; no `tl::expected` fallback is built or distributed. Adding another toolchain without reliable support would require a reviewed compatibility change rather than an undeclared dependency.
 
 The build uses CMake and a locked dependency manifest, initially vcpkg with a recorded baseline. Supported compiler and operating-system versions must be explicit in build documentation and CI.
 
@@ -1020,7 +1023,6 @@ Likely dependencies are:
 | nlohmann/json | Bounded configuration, snapshot record batches, and report serialization |
 | Catch2 | Unit and component tests |
 | zstd | Configurable file-content chunk compression with raw fallback, plus internal spool compression |
-| tl::expected | Conditional `Result<T>` fallback only when the supported toolchain baseline lacks reliable `std::expected` |
 
 Dependency additions require a concrete need, license review, and version locking. A dependency is not introduced merely because it is common.
 
@@ -1058,7 +1060,7 @@ tools/
 
 The CLI maps arguments to application requests and formats results. It does not implement repository or cryptographic logic.
 
-Pure planning and validation logic is separated from execution. Native and simulated I/O share the same narrow interfaces so that tests can fail individual operations and model persistence boundaries without changing production protocols.
+Pure planning and validation logic is separated from execution where practical. The simulated filesystem exercises a separately modeled commit protocol; it is not a complete backend through which every native production I/O call is routed. This limitation is explicit in the verification strategy.
 
 A future storage interface must not weaken local-filesystem guarantees. Remote backends have different atomicity, consistency, and listing semantics and require their own design rather than an assumed drop-in replacement.
 
@@ -1196,7 +1198,7 @@ Tests provide evidence for behavior under the fault model; they do not prove tha
 - Explicit older bases and `--no-parent` allocate the global next generation without collision; partial bases provide no evidence for omitted entries, and ambiguous active generations block allocation.
 - Metadata-only source matches are reported as `metadata-match`, never as content or repository verification.
 - Content matching without repository checks is reported as `content-match`, never as `verified`.
-- Missing referenced chunks cause `repository-damaged` and exit code 4.
+- Missing referenced chunks abort comparison or verification with an integrity diagnostic and exit code 4, before a successful result is emitted.
 
 ### 15.3 Simulated persistence and fault injection
 
@@ -1273,11 +1275,10 @@ CI covers Windows, Linux, and macOS with supported Debug and Release builds. San
 
 - AddressSanitizer and UndefinedBehaviorSanitizer in compatible jobs;
 - ThreadSanitizer separately for concurrency-sensitive code;
-- static analysis such as clang-tidy;
-- fuzzing for configuration, envelopes, snapshots, journals, and restore-path validation;
+- cppcheck warning, performance, and portability analysis as a dedicated CI job;
 - warnings as errors for project code, with narrowly justified external-dependency exceptions.
 
-CI configurations must not imply that all sanitizers run simultaneously or on every operating system.
+CI configurations must not imply that all sanitizers run simultaneously or on every operating system. Static analysis does not replace runtime tests. Dedicated fuzz targets for configuration, envelopes, snapshots, journals, and restore paths remain future hardening work and are not claimed as current CI coverage.
 
 ## 16. Compatibility and open-source responsibilities
 
@@ -1371,7 +1372,7 @@ Each item requires a separate design review:
 - reusable manifest segments or authenticated indexes that reduce full-snapshot metadata rewriting;
 - external rollback anchors and signed repository checkpoints;
 - operating-system snapshots such as VSS and explicit cloud-recall policies;
-- hard-link topology, ACLs, extended attributes, alternate streams, and resource forks;
+- hard-link topology, comprehensive ACLs and security descriptors, NTFS alternate streams, macOS resource forks, and sparse-layout preservation beyond the already implemented bounded POSIX xattr support;
 - damaged-object salvage and advanced recovery tools;
 - size padding;
 - remote storage backends with backend-specific consistency protocols;
@@ -1414,30 +1415,15 @@ Each item requires a separate design review:
 - Restore verifies complete file content before final publication.
 - C++23, a project `Result<T>` abstraction, and a small locked dependency set are the engineering baseline.
 
-### 18.2 Questions to resolve before freezing core format version 1
+### 18.2 Core v1 freeze record
 
-- Benchmark candidate chunk sizes and direct-object read-back costs on representative source and repository devices.
-- Specify canonical AAD encodings, integer byte order, frame AAD, frame sizes, record batches, continuation semantics, final records, summary ciphertext digests, and chunk-set commitments byte for byte.
-- Specify encrypted-spool and maintenance-transition records, session-bound idempotent finalization, lineage and parent-summary hashes, and generation allocation byte for byte.
-- Select Argon2id calibration targets, explicit override options, and upper resource limits for supported platforms.
-- Define exact Unicode and non-UTF-8 filename behavior, root-label collision handling, and restore-target mapping for each supported host.
-- Specify configuration revisions, replica selection and repair, offline header export, and the authenticated storage-epoch field.
-- Define old-epoch snapshot readability and evidence invalidation vectors.
-- Lock and test the Python binding version against all required crypto and framed-stream vectors.
-- Populate the platform durability contract with native conformance results and declare supported filesystem and storage-class combinations.
-- Establish the minimum supported compiler, CMake, Python, libsodium, and operating-system versions from the CI matrix.
+Core format version 1 is implemented and covered by both C++ and independent Python recovery. Canonical identities, encryption contexts, continuation records, summary digests, configuration revisions, path handling, and chunk-set commitments are specified in `CORE_FORMAT.md` and the linked feature documents rather than left as pre-freeze questions. Initial candidate-size and direct-object measurements are historical inputs, not a claim that every device or filesystem has been benchmarked. Platform and real-device qualification remains ongoing and is deliberately separate from format stability.
 
-### 18.3 Feature-specific questions with independent format versions
+### 18.3 Independently versioned feature records
 
-Before journal v1: specify checkpointing, root remapping, source identity after reconnection, and behavior when resumed identity is inconclusive.
+Journal checkpointing, root remapping, source identity, and resumed-state behavior are specified in `JOURNAL_FORMAT.md`. Validation-cache authentication, replacement, and epoch interaction are specified in `VALIDATION_CACHE_FORMAT.md`. Retention, quarantine, and two-phase GC behavior are specified in `LIFECYCLE.md`. Key slots and epoch rotation are specified in `KEY_MANAGEMENT.md`.
 
-Before validation-cache v1: specify encoding, authentication, expiration, concurrent replacement, and epoch-rotation interaction.
-
-Before retention and GC: specify snapshot lineage after pruning, quarantine retention and purge, incomplete-session references, and packed-object reachability.
-
-Before packed objects: specify authenticated indexes, chunk locators, publication, compaction, crash recovery, and migration from direct objects. No representative small-object benchmark has yet justified adding that second storage format, so the current M3 implementation deliberately retains direct objects and does not claim pack support.
-
-These questions must be resolved through explicit specifications and tests, not left as accidental consequences of implementation details.
+Packed objects remain unimplemented. Before introducing them, a separate format must specify authenticated indexes, chunk locators, publication, compaction, crash recovery, reachability, and migration from direct objects. No representative small-object benchmark has justified that added complexity. Future format work requires explicit specifications and interoperability tests rather than accidental changes to v1 behavior.
 
 ## 19. Operating recommendations
 

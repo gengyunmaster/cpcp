@@ -115,6 +115,7 @@ add_library(cpcp_application STATIC
     src/application/inspection_service.cpp
     src/application/key_service.cpp
     src/application/lifecycle_service.cpp
+    src/application/object_maintenance.cpp
     src/application/progress.cpp
     src/application/recovery_service.cpp
     src/application/repository_service.cpp

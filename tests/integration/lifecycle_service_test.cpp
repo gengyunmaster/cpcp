@@ -2,12 +2,14 @@
 #include "application/lifecycle_service.hpp"
 #include "application/repository_service.hpp"
 #include "application/inspection_service.hpp"
+#include "application/recovery_service.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 
 namespace {
@@ -133,6 +135,90 @@ TEST_CASE("quarantine and incomplete sessions block garbage collection") {
     const auto sessions = cpcp::application::backup_status(repository, password()).value();
     REQUIRE(sessions.size() == 1);
     REQUIRE(cpcp::application::backup_discard(repository, password(), sessions[0].session_uuid, true));
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("grace periods start when objects enter quarantine and trash") {
+    const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "lifecycle-grace-start-test";
+    std::filesystem::remove_all(root);
+    const auto repository = root / "repo";
+    const auto source = root / "source";
+    std::filesystem::create_directories(source);
+    std::ofstream(source / "a.txt") << "hello";
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+    const auto backup = cpcp::application::backup_add(repository, password(), {source}, {}).value();
+
+    const auto old = std::filesystem::file_time_type::clock::now() - std::chrono::hours(72);
+    std::optional<std::filesystem::path> chunk;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(repository / "chunks")) {
+        if (entry.is_regular_file()) {
+            chunk = entry.path();
+            std::filesystem::last_write_time(entry.path(), old);
+        }
+    }
+    REQUIRE(chunk.has_value());
+    for (const auto& entry : std::filesystem::directory_iterator(repository / "snapshots")) {
+        std::filesystem::last_write_time(entry.path(), old);
+    }
+
+    const auto id = cpcp::crypto::digest_from_hex(chunk->filename().string()).value();
+    REQUIRE(cpcp::application::quarantine_chunk(repository, password(), id, false));
+    const auto quarantined = cpcp::application::purge_quarantine(
+        repository,
+        password(),
+        std::chrono::hours(24),
+        true,
+        false
+    ).value();
+    REQUIRE(quarantined.deleted.empty());
+    REQUIRE(cpcp::application::purge_quarantine(
+        repository,
+        password(),
+        std::chrono::hours(24),
+        false,
+        true
+    ).value().deleted.empty());
+    REQUIRE(cpcp::application::purge_quarantine(
+        repository,
+        password(),
+        std::chrono::seconds(0),
+        false,
+        true
+    ).value().deleted.size() == 2);
+
+    REQUIRE(cpcp::application::forget_snapshot(
+        repository,
+        password(),
+        backup.snapshot.context.generation,
+        false,
+        true
+    ));
+    REQUIRE(cpcp::application::purge_quarantine(
+        repository,
+        password(),
+        std::chrono::seconds(0),
+        false,
+        true
+    ));
+    const auto retained = cpcp::application::collect_garbage(
+        repository,
+        password(),
+        std::chrono::hours(24),
+        false,
+        true
+    ).value();
+    REQUIRE(retained.deleted.empty());
+    REQUIRE(cpcp::application::repository_statistics(repository, password()).value().trash_files == 2);
+    REQUIRE(cpcp::application::collect_garbage(
+        repository,
+        password(),
+        std::chrono::seconds(0),
+        false,
+        true
+    ).value().deleted.size() == 2);
     std::filesystem::remove_all(root);
 }
 

@@ -1,5 +1,6 @@
 #include "application/recovery_service.hpp"
 
+#include "application/object_maintenance.hpp"
 #include "domain/strict_json.hpp"
 
 #include "crypto/content_id.hpp"
@@ -153,6 +154,12 @@ domain::Result<RecoveryReport> quarantine_path(
     }
     if (!source_exists) {
         if (target_exists) {
+            if (!dry_run) {
+                const auto stamped = maintenance::move_to_grace_area(target, target);
+                if (!stamped) {
+                    return std::unexpected(stamped.error());
+                }
+            }
             return report;
         }
         return std::unexpected(Error{ErrorCode::permanent_io, "object to quarantine does not exist"});
@@ -176,17 +183,9 @@ domain::Result<RecoveryReport> quarantine_path(
     if (!recorded) {
         return std::unexpected(recorded.error());
     }
-    auto moved = platform::publish_no_replace(source, target);
+    const auto moved = maintenance::move_to_grace_area(source, target);
     if (!moved) {
         return std::unexpected(moved.error());
-    }
-    auto synced = platform::sync_directory(source.parent_path());
-    if (!synced) {
-        return std::unexpected(synced.error());
-    }
-    synced = platform::sync_directory(repository / "quarantine");
-    if (!synced) {
-        return std::unexpected(synced.error());
     }
     return report;
 }
@@ -282,18 +281,7 @@ domain::Result<RecoveryReport> quarantine_snapshot(
         return std::unexpected(recorded.error());
     }
     const auto move = [&](const std::filesystem::path& source, const std::filesystem::path& target) -> domain::Result<void> {
-        if (source == target) {
-            return {};
-        }
-        const auto moved = platform::publish_no_replace(source, target);
-        if (!moved) {
-            return moved;
-        }
-        const auto source_synced = platform::sync_directory(source.parent_path());
-        if (!source_synced) {
-            return source_synced;
-        }
-        return platform::sync_directory(target.parent_path());
+        return maintenance::move_to_grace_area(source, target);
     };
     const auto summary_moved = move(summary, summary_target);
     if (!summary_moved) {

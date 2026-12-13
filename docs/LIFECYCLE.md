@@ -19,7 +19,7 @@ Retirement is idempotent across the summary/main interruption window: a subseque
 
 Any failure aborts collection. GC never treats incomplete reference enumeration as permission to delete.
 
-Unreachable direct chunks move into `trash/` rather than being deleted immediately. Only a later explicit `repo gc --grace-seconds <n>` deletes trash entries whose timestamps satisfy the grace period. Zero is allowed for deliberate tests and operator-selected immediate cleanup. Dry-run performs all safety validation but does not move, delete, or create repository objects.
+Unreachable direct chunks move into `trash/` rather than being deleted immediately. Moving an object into `trash/` or `quarantine/` sets and flushes its transition timestamp, including when completing an interrupted move, so grace starts at transition rather than at the object's original modification time. Only a later explicit `repo gc --grace-seconds <n>` deletes trash entries whose transition timestamps satisfy the grace period. Zero is allowed for deliberate tests and operator-selected immediate cleanup. Dry-run performs all safety validation but does not move, delete, or create repository objects.
 
 ## 3. Quarantine expiry
 

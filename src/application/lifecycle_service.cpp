@@ -1,6 +1,7 @@
 #include "application/lifecycle_service.hpp"
 
 #include "application/inspection_service.hpp"
+#include "application/object_maintenance.hpp"
 #include "platform/lock.hpp"
 #include "repository/chunk_store.hpp"
 
@@ -114,15 +115,7 @@ domain::Result<void> move_object(
     const std::filesystem::path& source,
     const std::filesystem::path& target
 ) {
-    const auto moved = platform::publish_no_replace(source, target);
-    if (!moved) {
-        return moved;
-    }
-    auto synced = platform::sync_directory(source.parent_path());
-    if (!synced) {
-        return synced;
-    }
-    return platform::sync_directory(target.parent_path());
+    return maintenance::move_to_grace_area(source, target);
 }
 
 domain::Result<LifecycleReport> delete_expired(
@@ -299,13 +292,13 @@ domain::Result<LifecycleReport> retire_snapshot_pair(
                 return std::unexpected(recorded.error());
             }
         }
-        if (!dry_run && summary != summary_target) {
-            auto moved = move_object(summary, summary_target);
+        if (!dry_run) {
+            const auto moved = move_object(summary, summary_target);
             if (!moved) {
                 return std::unexpected(moved.error());
             }
         }
-        if (!dry_run && main != main_target) {
+        if (!dry_run) {
             const auto moved = move_object(main, main_target);
             if (!moved) {
                 return std::unexpected(moved.error());

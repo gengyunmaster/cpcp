@@ -685,7 +685,7 @@ Garbage collection then operates on the active retained set:
 2. authenticate all retained snapshots and compute the complete reachable set;
 3. move unreachable objects to `trash/` without deleting them;
 4. flush affected directories;
-5. delete only after a grace period and a subsequent explicit collection step;
+5. delete only after a grace period measured from the flushed transition into `trash/`, not the object's original modification time, and a subsequent explicit collection step;
 6. never collect objects associated with an active or incomplete session unless reachability rules prove them safe to remove.
 
 Verification never changes chunks or snapshots and must not silently move objects to `trash/` or rename damaged data. The only permitted write is an explicitly requested disposable validation-cache update. Recovery and quarantine operations require separate explicit commands and dry-run output.

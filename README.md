@@ -73,7 +73,7 @@ ctest --preset release
 
 The manifest and builtin baseline in `vcpkg.json` lock all project dependencies.
 
-CI runs Debug and Release builds on Ubuntu, Windows, and macOS, MinGW-static Windows builds, independent recovery tests, forced process-termination recovery, cppcheck static analysis, and dedicated Address/Undefined Behavior Sanitizer and Thread Sanitizer jobs. A weekly or manually dispatched `Extended Tests` workflow runs the large-file and multi-gigabyte-manifest tests on all three platforms. These are software-only checks and do not claim real-device power-loss or USB-disconnect qualification. Sanitizer presets are also available locally:
+CI runs Debug and Release builds on Ubuntu, Windows, and macOS, MinGW-static Windows builds, independent recovery tests, forced process-termination recovery, cppcheck static analysis, and dedicated Address/Undefined Behavior Sanitizer and Thread Sanitizer jobs. The manually dispatched `Extended Tests` workflow runs the large-file and multi-gigabyte-manifest tests on all three platforms. These are software-only checks and do not claim real-device power-loss or USB-disconnect qualification. Sanitizer presets are also available locally:
 
 ```bash
 cmake --preset asan -DVCPKG_TARGET_TRIPLET=x64-linux

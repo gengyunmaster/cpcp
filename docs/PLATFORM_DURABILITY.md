@@ -82,7 +82,7 @@ The finalized M1 implementation passed:
 - MinGW compilation of all C++ production and test sources, including the large-manifest stress source;
 - an opt-in synthetic manifest streaming test that wrote, read, authenticated, and validated more than 3.4 GB of snapshot ciphertext.
 
-Routine push CI runs the complete native suites, independent recovery on Linux and macOS, and forced process-termination recovery. The separately scheduled or manually dispatched `Extended Tests` workflow runs the large-file and multi-gigabyte-manifest tests on Linux, Windows, and macOS.
+Routine push CI runs the complete native suites, independent recovery on Linux and macOS, and forced process-termination recovery. The manually dispatched `Extended Tests` workflow runs the large-file and multi-gigabyte-manifest tests on Linux, Windows, and macOS.
 
 These are software tests only. The project does not claim to have passed real-device power-loss, USB disconnect, hardware-fault, or physical-media tests.
 
@@ -126,4 +126,4 @@ Until one approach passes those tests, cpcp must not claim strong hostile-destin
 - The synthetic manifest test authenticated more than 2 GiB of logical JSON while CPZ1 reduced its physical size substantially; the assertion measures logical and stored sizes separately.
 - Native Windows repository mutation uses directory-handle `FlushFileBuffers` and is covered by native CI. Cross-platform CI results do not turn unmeasured power-loss behavior into a durability guarantee.
 
-The counts above belong to historical milestones and are not a current-HEAD test inventory. Current CI runs the native suites, cppcheck, ASan/UBSan, TSan, independent recovery, and forced process-termination recovery; scheduled extended tests cover large files and multi-gigabyte manifests. None of these is a real-device disconnect or power-loss test.
+The counts above belong to historical milestones and are not a current-HEAD test inventory. Current CI runs the native suites, cppcheck, ASan/UBSan, TSan, independent recovery, and forced process-termination recovery; manually dispatched extended tests cover large files and multi-gigabyte manifests. None of these is a real-device disconnect or power-loss test.

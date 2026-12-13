@@ -224,6 +224,8 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
     config.kdf = {8192, 1};
     config.chunk_size = 1024 * 1024;
     REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+    auto initial_file = cpcp::platform::BinaryFile::open_read(source / "file.txt").value();
+    const auto initial_metadata = initial_file.metadata().value();
     REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
     const auto first_attributes = snapshot_xattrs(repository, 1);
     REQUIRE(first_attributes.size() >= 3);
@@ -232,6 +234,21 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
     require_recorded_xattr(first_attributes, "user.cpcp-directory", directory);
 
     const auto second = cpcp::application::backup_add(repository, password(), {source}, {}).value().snapshot;
+    const auto second_file = cpcp::platform::BinaryFile::open_read(source / "file.txt").value();
+    const auto second_metadata = second_file.metadata().value();
+    const auto current_report = cpcp::platform::read_extended_attributes(source / "file.txt").value();
+    INFO("Initial file: size=" << initial_metadata.size << ", mtime=" << initial_metadata.mtime_seconds << '.' << initial_metadata.mtime_nanoseconds << ", mode=" << initial_metadata.mode << ", uid=" << initial_metadata.uid << ", gid=" << initial_metadata.gid);
+    INFO("Current file: size=" << second_metadata.size << ", mtime=" << second_metadata.mtime_seconds << '.' << second_metadata.mtime_nanoseconds << ", mode=" << second_metadata.mode << ", uid=" << second_metadata.uid << ", gid=" << second_metadata.gid);
+    INFO("Initial xattr count=" << first_attributes.size() << "; current count=" << current_report.attributes.size());
+    for (const auto& attribute : first_attributes) {
+        INFO("Initial xattr: " << attribute.path << ' ' << cpcp::domain::hex_encode(std::as_bytes(std::span(attribute.name))) << '=' << cpcp::domain::hex_encode(attribute.value));
+    }
+    for (const auto& attribute : current_report.attributes) {
+        INFO("Current xattr: " << cpcp::domain::hex_encode(std::as_bytes(std::span(attribute.name))) << '=' << cpcp::domain::hex_encode(attribute.value));
+    }
+    for (const auto& warning : current_report.warnings) {
+        INFO("Current xattr warning: " << warning);
+    }
     REQUIRE(second.stats.source_reused_files == 1);
     const auto second_attributes = snapshot_xattrs(repository, 2);
     for (const auto& attribute : second_attributes) {

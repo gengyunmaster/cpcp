@@ -14,7 +14,7 @@ Restore creates a temporary symlink, applies supported no-follow timestamps, and
 
 Record type 11 uses schema `cpcp.ownership.v1` and contains `root`, `path`, decimal-string `uid` and `gid`, plus the authenticated file `mode`. Regular-file ownership comes from the opened source handle on POSIX. Windows does not synthesize POSIX ownership.
 
-The file-completion journal payload includes optional ownership, and parent descriptor spools retain ownership for incremental backups. This prevents resume or incremental reuse from silently dropping it.
+The file-completion journal payload includes optional ownership, and parent descriptor spools retain ownership for incremental backups. File metadata remains associated after its file-end record, while the spool closes before a directory, symbolic-link, root, or policy record; this prevents a following directory's attributes from contaminating the preceding file. Resume and incremental reuse therefore preserve both content and entry-scoped metadata independently of filesystem traversal order.
 
 Restore ignores ownership records by default. `--restore-ownership` opts into `lchown` on POSIX; unsupported or failed ownership restoration is a metadata warning, upgraded by `--strict-metadata`. No ownership operation follows a symlink.
 

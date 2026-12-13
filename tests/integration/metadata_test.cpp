@@ -1,11 +1,13 @@
 #include "application/backup_service.hpp"
 #include "application/inspection_service.hpp"
 #include "application/repository_service.hpp"
+#include "repository/chunk_set.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -224,70 +226,14 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
     config.kdf = {8192, 1};
     config.chunk_size = 1024 * 1024;
     REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
-    auto initial_file = cpcp::platform::BinaryFile::open_read(source / "file.txt").value();
-    const auto initial_metadata = initial_file.metadata().value();
     REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
     const auto first_attributes = snapshot_xattrs(repository, 1);
-    std::optional<cpcp::repository::OwnershipInfo> initial_ownership;
-    std::vector<std::string> initial_warnings;
-    const auto initial_unlocked = cpcp::repository::load_config(repository, password()).value();
-    const auto initial_summaries = cpcp::repository::list_snapshots(
-        repository,
-        initial_unlocked.config,
-        initial_unlocked.master_key
-    ).value();
-    auto initial_reader = cpcp::repository::SnapshotReader::open(
-        repository,
-        initial_unlocked.config,
-        initial_unlocked.master_key,
-        initial_summaries.front()
-    ).value();
-    while (true) {
-        const auto record = initial_reader.next().value();
-        if (!record) {
-            break;
-        }
-        if (record->type == cpcp::crypto::RecordType::ownership) {
-            const auto parsed = cpcp::repository::parse_ownership(*record).value();
-            if (parsed.path == "file.txt") {
-                initial_ownership = parsed;
-            }
-        } else if (record->type == cpcp::crypto::RecordType::metadata_warning) {
-            initial_warnings.push_back(cpcp::repository::parse_metadata_warning(*record).value().reason);
-        }
-    }
     REQUIRE(first_attributes.size() >= 3);
     require_recorded_xattr(first_attributes, "user.cpcp-binary", binary);
     require_recorded_xattr(first_attributes, "user.cpcp-text", text);
     require_recorded_xattr(first_attributes, "user.cpcp-directory", directory);
 
-    cpcp::application::BackupOptions second_options;
-    second_options.trace_metadata_reuse_for_testing = true;
-    const auto second = cpcp::application::backup_add(repository, password(), {source}, second_options).value().snapshot;
-    const auto second_file = cpcp::platform::BinaryFile::open_read(source / "file.txt").value();
-    const auto second_metadata = second_file.metadata().value();
-    const auto current_report = cpcp::platform::read_extended_attributes(source / "file.txt").value();
-    INFO("Initial file: size=" << initial_metadata.size << ", mtime=" << initial_metadata.mtime_seconds << '.' << initial_metadata.mtime_nanoseconds << ", mode=" << initial_metadata.mode << ", uid=" << initial_metadata.uid << ", gid=" << initial_metadata.gid);
-    INFO("Current file: size=" << second_metadata.size << ", mtime=" << second_metadata.mtime_seconds << '.' << second_metadata.mtime_nanoseconds << ", mode=" << second_metadata.mode << ", uid=" << second_metadata.uid << ", gid=" << second_metadata.gid);
-    INFO("Initial xattr count=" << first_attributes.size() << "; current count=" << current_report.attributes.size());
-    std::string initial_xattr_details;
-    for (const auto& attribute : first_attributes) {
-        initial_xattr_details += attribute.path + " "
-            + cpcp::domain::hex_encode(std::as_bytes(std::span(attribute.name))) + "="
-            + cpcp::domain::hex_encode(attribute.value) + ";";
-    }
-    std::string current_xattr_details;
-    for (const auto& attribute : current_report.attributes) {
-        current_xattr_details += cpcp::domain::hex_encode(std::as_bytes(std::span(attribute.name)))
-            + "=" + cpcp::domain::hex_encode(attribute.value) + ";";
-    }
-    INFO("Initial xattrs: " << initial_xattr_details);
-    INFO("Current xattrs: " << current_xattr_details);
-    INFO("Initial ownership: present=" << initial_ownership.has_value()
-        << ", uid=" << (initial_ownership ? initial_ownership->uid : 0)
-        << ", gid=" << (initial_ownership ? initial_ownership->gid : 0));
-    INFO("Initial warnings=" << initial_warnings.size()
-        << "; current warnings=" << current_report.warnings.size());
+    const auto second = cpcp::application::backup_add(repository, password(), {source}, {}).value().snapshot;
     REQUIRE(second.stats.source_reused_files == 1);
     const auto second_attributes = snapshot_xattrs(repository, 2);
     for (const auto& attribute : second_attributes) {
@@ -338,6 +284,127 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
     require_xattr(restore.destination / "source" / "file.txt", "user.cpcp-binary", binary);
     require_xattr(restore.destination / "source" / "file.txt", "user.cpcp-text", updated_text);
     require_xattr(restore.destination / "source" / "directory", "user.cpcp-directory", directory);
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("base metadata remains scoped when files precede directories") {
+    const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "metadata-record-boundary-test";
+    std::filesystem::remove_all(root);
+    const auto repository = root / "repo";
+    const auto source = root / "source";
+    std::filesystem::create_directories(source / "directory");
+    std::ofstream(source / "file.txt");
+    const auto file_value = text_bytes("file");
+    const auto directory_value = text_bytes("directory");
+    const auto set = [&](const std::filesystem::path& path, std::string_view name, const auto& value) {
+        const auto result = cpcp::platform::set_extended_attribute(path, name, value);
+        if (!result) {
+            std::filesystem::remove_all(root);
+            SKIP("extended attributes are unavailable on this test filesystem");
+        }
+    };
+    set(source / "file.txt", "user.cpcp-file", file_value);
+    set(source / "directory", "user.cpcp-directory", directory_value);
+
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+    const auto unlocked = cpcp::repository::load_config(repository, password()).value();
+    const auto id_key = cpcp::crypto::derive_key(
+        unlocked.master_key,
+        cpcp::crypto::KeyPurpose::content_id
+    ).value();
+    const auto file_id = cpcp::crypto::compute_file_id(
+        id_key,
+        0,
+        std::span<const cpcp::crypto::ChunkDescriptor>{}
+    ).value();
+
+    cpcp::crypto::SnapshotContext context;
+    context.repository_uuid = unlocked.config.repository_uuid;
+    context.storage_epoch = unlocked.config.storage_epoch;
+    context.snapshot_uuid = cpcp::crypto::random_uuid();
+    context.lineage_uuid = cpcp::crypto::random_uuid();
+    context.generation = 1;
+    const auto session = cpcp::crypto::random_uuid();
+    cpcp::repository::RootInfo source_root{
+        0,
+        cpcp::crypto::random_uuid(),
+        "source",
+        std::filesystem::weakly_canonical(source).string(),
+    };
+    auto writer = cpcp::repository::SnapshotWriter::create(
+        repository,
+        unlocked.config,
+        unlocked.master_key,
+        context,
+        session
+    ).value();
+    REQUIRE(writer.append_root(source_root));
+
+    auto input = cpcp::platform::BinaryFile::open_read(source / "file.txt").value();
+    const auto metadata = input.metadata().value();
+    const cpcp::repository::FileInfo file{
+        0,
+        0,
+        "file.txt",
+        0,
+        0,
+        file_id,
+        metadata.mtime_seconds,
+        metadata.mtime_nanoseconds,
+        metadata.mode,
+        metadata.native,
+    };
+    REQUIRE(writer.append_file_header(file));
+    REQUIRE(writer.append_file_end(cpcp::repository::FileEnd{0, 0, file_id}));
+    REQUIRE(writer.append_extended_attribute({0, "file.txt", "user.cpcp-file", file_value}));
+    REQUIRE(writer.append_ownership({0, "file.txt", metadata.uid, metadata.gid, metadata.mode}));
+
+    const auto modified = std::filesystem::file_time_type::clock::to_sys(
+        std::filesystem::last_write_time(source / "directory")
+    );
+    const auto nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        modified.time_since_epoch()
+    );
+    const auto seconds = std::chrono::floor<std::chrono::seconds>(nanoseconds);
+    const cpcp::repository::DirectoryInfo directory{
+        0,
+        "directory",
+        seconds.count(),
+        static_cast<std::uint32_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(nanoseconds - seconds).count()
+        ),
+        static_cast<std::uint32_t>(
+            std::filesystem::status(source / "directory").permissions()
+        ),
+        std::nullopt,
+    };
+    REQUIRE(writer.append_directory(directory));
+    REQUIRE(writer.append_extended_attribute({
+        0,
+        "directory",
+        "user.cpcp-directory",
+        directory_value,
+    }));
+
+    cpcp::repository::SnapshotStats stats;
+    stats.files = 1;
+    stats.directories = 1;
+    auto chunk_set = cpcp::repository::ChunkSetBuilder::create(
+        repository / "tmp" / "ordered-metadata-set",
+        id_key
+    ).value();
+    stats.chunk_set_commitment = chunk_set.finish().value();
+    REQUIRE(writer.finish(stats));
+
+    const auto backup = cpcp::application::backup_add(repository, password(), {source}, {}).value();
+    REQUIRE(backup.snapshot.stats.source_reused_files == 1);
+    const auto attributes = snapshot_xattrs(repository, 2);
+    require_recorded_xattr(attributes, "user.cpcp-file", file_value);
+    require_recorded_xattr(attributes, "user.cpcp-directory", directory_value);
+    REQUIRE(cpcp::application::verify_repository(repository, password(), {}));
     std::filesystem::remove_all(root);
 }
 #endif

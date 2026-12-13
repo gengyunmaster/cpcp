@@ -923,6 +923,29 @@ domain::Result<void> record_policy_skip(
     return {};
 }
 
+domain::Result<void> record_failure(
+    Runtime& runtime,
+    const RootInfo& root,
+    const std::string& relative,
+    const std::string& reason
+) {
+    const auto appended = runtime.writer.append_failure(FailureInfo{root.index, relative, reason});
+    if (!appended) {
+        return appended;
+    }
+    ++runtime.failed;
+    const auto journaled = runtime.journal.append(JournalRecordType::failure, {
+        {"schema", "cpcp.failure.v1"},
+        {"root", root.index},
+        {"path", relative},
+        {"reason", reason},
+    }, true);
+    if (!journaled) {
+        return std::unexpected(journaled.error());
+    }
+    return {};
+}
+
 domain::Result<void> checkpoint_interruption(Runtime& runtime) {
     ++runtime.chunks_this_invocation;
     if (runtime.interrupt_after != 0 && runtime.chunks_this_invocation == runtime.interrupt_after) {
@@ -1237,21 +1260,7 @@ domain::Result<void> capture_file(
         : nullptr;
     auto file = platform::BinaryFile::open_read(native_path);
     if (!file) {
-        const auto failed = runtime.writer.append_failure(FailureInfo{root.index, relative, file.error().message});
-        if (!failed) {
-            return failed;
-        }
-        ++runtime.failed;
-        const auto journaled = runtime.journal.append(JournalRecordType::failure, {
-            {"schema", "cpcp.failure.v1"},
-            {"root", root.index},
-            {"path", relative},
-            {"reason", file.error().message},
-        }, true);
-        if (!journaled) {
-            return std::unexpected(journaled.error());
-        }
-        return {};
+        return record_failure(runtime, root, relative, file.error().message);
     }
 
     const auto before_result = file->metadata();
@@ -1932,13 +1941,20 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
                 return {};
             };
             if (!valid_utf8(relative)) {
-                const auto selected = runtime.spec.selection.unsupported == "fail"
-                    ? runtime.writer.append_failure(FailureInfo{root.index, display_path(relative), "non-UTF-8 filename"})
-                    : runtime.writer.append_policy_skip(PolicySkip{root.index, display_path(relative), "non-UTF-8 filename"});
-                if (!selected) {
-                    return std::unexpected(selected.error());
+                const auto displayed = display_path(relative);
+                const auto previous = runtime.processed.find(root.uuid, displayed);
+                if (!previous) {
+                    return std::unexpected(previous.error());
                 }
-                if (entry.is_directory()) {
+                if (!*previous) {
+                    const auto recorded = runtime.spec.selection.unsupported == "fail"
+                        ? record_failure(runtime, root, displayed, "non-UTF-8 filename")
+                        : record_policy_skip(runtime, root, displayed, "non-UTF-8 filename");
+                    if (!recorded) {
+                        return std::unexpected(recorded.error());
+                    }
+                }
+                if (std::filesystem::is_directory(status)) {
                     iterator.disable_recursion_pending();
                 }
                 const auto advanced = advance();
@@ -2083,26 +2099,11 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
                     return std::unexpected(previous.error());
                 }
                 if (!*previous) {
-                    if (runtime.spec.selection.unsupported == "fail") {
-                        const auto appended = runtime.writer.append_failure(FailureInfo{root.index, relative, "unsupported entry type"});
-                        if (!appended) {
-                            return std::unexpected(appended.error());
-                        }
-                        ++runtime.failed;
-                        const auto journaled = runtime.journal.append(JournalRecordType::failure, {{"schema", "cpcp.failure.v1"}, {"root", root.index}, {"path", relative}, {"reason", "unsupported entry type"}}, true);
-                        if (!journaled) {
-                            return std::unexpected(journaled.error());
-                        }
-                    } else {
-                        const auto appended = runtime.writer.append_policy_skip(PolicySkip{root.index, relative, "unsupported entry type"});
-                        if (!appended) {
-                            return std::unexpected(appended.error());
-                        }
-                        ++runtime.skipped;
-                        const auto journaled = runtime.journal.append(JournalRecordType::policy_skip, {{"schema", "cpcp.policy-skip.v1"}, {"root", root.index}, {"path", relative}, {"reason", "unsupported entry type"}}, true);
-                        if (!journaled) {
-                            return std::unexpected(journaled.error());
-                        }
+                    const auto recorded = runtime.spec.selection.unsupported == "fail"
+                        ? record_failure(runtime, root, relative, "unsupported entry type")
+                        : record_policy_skip(runtime, root, relative, "unsupported entry type");
+                    if (!recorded) {
+                        return std::unexpected(recorded.error());
                     }
                 }
                 const auto advanced = advance();

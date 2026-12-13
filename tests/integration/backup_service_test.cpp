@@ -233,6 +233,34 @@ TEST_CASE("partial snapshots authenticate failures and require explicit restore 
     REQUIRE(repaired.stats.selection->failed_entries == 1);
     REQUIRE(cpcp::application::verify_repository(repository, password(), {}));
 }
+
+TEST_CASE("non-UTF-8 source names follow unsupported-entry failure policy") {
+    TestDirectory fixture("backup-non-utf8-policy");
+    const auto repository = fixture.path() / "repo";
+    const auto source = fixture.path() / "source";
+    std::filesystem::create_directories(source);
+    const std::string invalid_name = std::string("invalid-") + static_cast<char>(0xff);
+    write_file(source / invalid_name, "content");
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+
+    const auto skipped = cpcp::application::backup_add(repository, password(), {source}, {}).value();
+    REQUIRE(skipped.snapshot.status == "complete");
+    REQUIRE(skipped.snapshot.stats.files == 0);
+    REQUIRE(skipped.snapshot.stats.selection->policy_skipped_entries == 1);
+    REQUIRE(skipped.skipped_entries == 1);
+
+    cpcp::application::BackupOptions options;
+    options.unsupported_fail = true;
+    options.allow_partial = true;
+    const auto partial = cpcp::application::backup_add(repository, password(), {source}, options).value();
+    REQUIRE(partial.snapshot.status == "partial");
+    REQUIRE(partial.snapshot.stats.selection->failed_entries == 1);
+    REQUIRE(partial.snapshot.stats.files == 0);
+    REQUIRE(cpcp::application::verify_repository(repository, password(), {}));
+}
 #endif
 
 TEST_CASE("multi-root labels remain unique when generated suffixes collide") {

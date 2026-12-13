@@ -238,6 +238,14 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
     REQUIRE(second_attributes.size() >= 3);
     require_recorded_xattr(second_attributes, "user.cpcp-binary", binary);
 
+    const cpcp::domain::Bytes updated_text = text_bytes("updated without changing file content");
+    set(source / "file.txt", "user.cpcp-text", updated_text);
+    const auto third = cpcp::application::backup_add(repository, password(), {source}, {}).value().snapshot;
+    REQUIRE(third.stats.source_reused_files == 0);
+    const auto third_attributes = snapshot_xattrs(repository, 3);
+    require_recorded_xattr(third_attributes, "user.cpcp-text", updated_text);
+    require_recorded_xattr(third_attributes, "user.cpcp-binary", binary);
+
     std::ofstream(source / "file.txt", std::ios::trunc) << "changed content";
     cpcp::application::BackupOptions interrupted;
     interrupted.interrupt_after_chunks_for_testing = 1;
@@ -250,7 +258,8 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
         repository, password(), sessions.front().session_uuid, {}
     ).value().snapshot;
     REQUIRE(resumed.stats.files == 1);
-    REQUIRE(snapshot_xattrs(repository, 3).size() >= 3);
+    REQUIRE(snapshot_xattrs(repository, 4).size() >= 3);
+    require_recorded_xattr(snapshot_xattrs(repository, 4), "user.cpcp-text", updated_text);
     REQUIRE(cpcp::application::verify_repository(
         repository,
         password(),
@@ -259,7 +268,7 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
 
     cpcp::application::RestoreOptions restore;
     restore.destination = root / "restored-default";
-    REQUIRE(cpcp::application::restore_snapshot(repository, password(), 3, restore));
+    REQUIRE(cpcp::application::restore_snapshot(repository, password(), 4, restore));
     const auto default_report = cpcp::platform::read_extended_attributes(
         restore.destination / "source" / "file.txt"
     ).value();
@@ -267,9 +276,9 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
 
     restore.destination = root / "restored-attributes";
     restore.restore_extended_attributes = true;
-    REQUIRE(cpcp::application::restore_snapshot(repository, password(), 3, restore));
+    REQUIRE(cpcp::application::restore_snapshot(repository, password(), 4, restore));
     require_xattr(restore.destination / "source" / "file.txt", "user.cpcp-binary", binary);
-    require_xattr(restore.destination / "source" / "file.txt", "user.cpcp-text", text);
+    require_xattr(restore.destination / "source" / "file.txt", "user.cpcp-text", updated_text);
     require_xattr(restore.destination / "source" / "directory", "user.cpcp-directory", directory);
     std::filesystem::remove_all(root);
 }

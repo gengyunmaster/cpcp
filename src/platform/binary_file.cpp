@@ -702,6 +702,10 @@ domain::Result<domain::ExtendedAttributeReport> read_extended_attributes(
         value.resize(static_cast<std::size_t>(read));
         report.attributes.push_back({std::move(name), std::move(value)});
     }
+    std::ranges::sort(report.attributes, [](const auto& left, const auto& right) {
+        return left.name < right.name;
+    });
+    std::ranges::sort(report.warnings);
     return report;
 #endif
 }

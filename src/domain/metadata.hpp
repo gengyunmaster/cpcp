@@ -27,6 +27,8 @@ struct ExtendedAttribute {
 struct ExtendedAttributeReport {
     std::vector<ExtendedAttribute> attributes;
     std::vector<std::string> warnings;
+
+    bool operator==(const ExtendedAttributeReport&) const = default;
 };
 
 }

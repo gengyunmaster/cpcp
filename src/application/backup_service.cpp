@@ -1003,6 +1003,8 @@ domain::Result<bool> reuse_parent_file(
     if (!preflight_opened) {
         return std::unexpected(preflight_opened.error());
     }
+    std::optional<repository::OwnershipInfo> parent_ownership;
+    ExtendedMetadataRecords parent_extended;
     while (true) {
         auto record = preflight.next();
         if (!record) {
@@ -1010,6 +1012,30 @@ domain::Result<bool> reuse_parent_file(
         }
         if (!record->has_value()) {
             break;
+        }
+        if ((*record)->type == crypto::RecordType::ownership) {
+            const auto parsed = repository::parse_ownership(**record);
+            if (!parsed) {
+                return std::unexpected(parsed.error());
+            }
+            parent_ownership = *parsed;
+            continue;
+        }
+        if ((*record)->type == crypto::RecordType::extended_attribute) {
+            auto parsed = repository::parse_extended_attribute(**record);
+            if (!parsed) {
+                return std::unexpected(parsed.error());
+            }
+            parent_extended.attributes.push_back(std::move(*parsed));
+            continue;
+        }
+        if ((*record)->type == crypto::RecordType::metadata_warning) {
+            auto parsed = repository::parse_metadata_warning(**record);
+            if (!parsed) {
+                return std::unexpected(parsed.error());
+            }
+            parent_extended.warnings.push_back(std::move(*parsed));
+            continue;
         }
         if ((*record)->type != crypto::RecordType::chunk_batch) {
             continue;
@@ -1031,6 +1057,16 @@ domain::Result<bool> reuse_parent_file(
                 return std::unexpected(validated.error());
             }
         }
+    }
+    const auto current_extended = platform::read_extended_attributes(native_path);
+    if (!current_extended) {
+        return std::unexpected(current_extended.error());
+    }
+    if (make_extended_metadata(root.index, relative, *current_extended) != parent_extended
+        || before->has_ownership != parent_ownership.has_value()
+        || (parent_ownership
+            && (before->uid != parent_ownership->uid || before->gid != parent_ownership->gid))) {
+        return false;
     }
     const auto spool_uuid = crypto::random_uuid();
     storage::SessionSpoolWriter session_descriptors;
@@ -1151,6 +1187,15 @@ domain::Result<bool> reuse_parent_file(
         if (!appended_ownership) {
             return std::unexpected(appended_ownership.error());
         }
+    }
+    const auto after = file->metadata();
+    const auto after_extended = platform::read_extended_attributes(native_path);
+    if (!after || !after_extended || !same_identity(*before, *after)
+        || *after_extended != *current_extended) {
+        return std::unexpected(Error{
+            ErrorCode::source_changed,
+            "source file metadata changed during incremental reuse: " + relative,
+        });
     }
     const auto completed = runtime.journal.append(JournalRecordType::file_complete, {
         {"file", file_json(info)},

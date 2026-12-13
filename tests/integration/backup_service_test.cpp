@@ -241,6 +241,9 @@ TEST_CASE("non-UTF-8 source names follow unsupported-entry failure policy") {
     std::filesystem::create_directories(source);
     const std::string invalid_name = std::string("invalid-") + static_cast<char>(0xff);
     write_file(source / invalid_name, "content");
+    if (!std::filesystem::exists(source / invalid_name)) {
+        SKIP("the test filesystem does not permit this non-UTF-8 filename");
+    }
     cpcp::repository::ConfigOptions config;
     config.kdf = {8192, 1};
     config.chunk_size = 1024 * 1024;

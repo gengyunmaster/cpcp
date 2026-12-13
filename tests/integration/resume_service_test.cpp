@@ -163,8 +163,10 @@ TEST_CASE("resume repairs a torn tail and restart-files rereads changed sources"
     initialize(repository);
     std::filesystem::create_directories(source);
     std::filesystem::create_directory(source / "obsolete-directory");
-    std::filesystem::create_symlink("file.bin", source / "obsolete-link");
-    write_pattern(source / "file.bin", 2 * 1024 * 1024);
+    std::error_code symlink_error;
+    std::filesystem::create_symlink("z-file.bin", source / "obsolete-link", symlink_error);
+    const bool symlink_created = !symlink_error;
+    write_pattern(source / "z-file.bin", 2 * 1024 * 1024);
     cpcp::application::BackupOptions options;
     options.compression.level = cpcp::domain::legacy_compression_level;
     options.interrupt_after_chunks_for_testing = 1;
@@ -187,7 +189,7 @@ TEST_CASE("resume repairs a torn tail and restart-files rereads changed sources"
         }
         return cpcp::domain::Result<void>{};
     }));
-    REQUIRE(obsolete_records == 2);
+    REQUIRE(obsolete_records == (symlink_created ? 2U : 1U));
     REQUIRE(journal.close());
     {
         std::ofstream journal(
@@ -197,8 +199,10 @@ TEST_CASE("resume repairs a torn tail and restart-files rereads changed sources"
         journal << "torn";
     }
     std::filesystem::remove_all(source / "obsolete-directory");
-    REQUIRE(std::filesystem::remove(source / "obsolete-link"));
-    write_pattern(source / "file.bin", 2 * 1024 * 1024);
+    if (symlink_created) {
+        REQUIRE(std::filesystem::remove(source / "obsolete-link"));
+    }
+    write_pattern(source / "z-file.bin", 2 * 1024 * 1024);
     const auto changed = cpcp::application::backup_resume(
         repository,
         password(),

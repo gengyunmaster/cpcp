@@ -37,7 +37,7 @@ The current implementation provides authenticated repository configuration, encr
 - Independent Python reference recovery and cross-implementation vectors
 - Native durability probes and a MinGW cross-compilation check
 
-See `docs/DESIGN.md`, `docs/CORE_FORMAT.md`, `docs/COMPRESSION.md`, `docs/JOURNAL_FORMAT.md`, `docs/VALIDATION_CACHE_FORMAT.md`, `docs/KEY_MANAGEMENT.md`, `docs/METADATA.md`, and `docs/PLATFORM_DURABILITY.md`.
+Start with `docs/USER_GUIDE.md` for ordinary backup, checking, restoration, resume, and retention workflows. Contributor and format references are `docs/DESIGN.md`, `docs/CORE_FORMAT.md`, `docs/COMPRESSION.md`, `docs/JOURNAL_FORMAT.md`, `docs/VALIDATION_CACHE_FORMAT.md`, `docs/KEY_MANAGEMENT.md`, `docs/METADATA.md`, `docs/LIFECYCLE.md`, `docs/PLATFORM_DURABILITY.md`, and `docs/REPRODUCIBLE_BUILDS.md`.
 
 ## Prebuilt public-test binaries
 

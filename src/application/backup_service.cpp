@@ -801,6 +801,7 @@ struct Runtime {
     std::size_t jobs = 1;
     ProgressReporter progress;
     std::uint64_t progress_bytes = 0;
+    bool trace_metadata_reuse = false;
 };
 
 domain::Result<void> append_extended_metadata(
@@ -1008,10 +1009,26 @@ domain::Result<bool> reuse_parent_file(
     if (!current_extended) {
         return std::unexpected(current_extended.error());
     }
-    if (make_extended_metadata(root.index, relative, *current_extended) != parent_extended
-        || before->has_ownership != parent_ownership.has_value()
-        || (parent_ownership
-            && (before->uid != parent_ownership->uid || before->gid != parent_ownership->gid))) {
+    const auto current_records = make_extended_metadata(root.index, relative, *current_extended);
+    const bool ownership_matches = before->has_ownership == parent_ownership.has_value()
+        && (!parent_ownership
+            || (before->uid == parent_ownership->uid && before->gid == parent_ownership->gid));
+    if (current_records != parent_extended || !ownership_matches) {
+        if (runtime.trace_metadata_reuse) {
+            std::cerr << "Metadata reuse mismatch: extended=" << (current_records != parent_extended)
+                      << ", ownership=" << !ownership_matches
+                      << ", parent attributes=" << parent_extended.attributes.size()
+                      << ", current attributes=" << current_records.attributes.size()
+                      << ", parent ownership=" << parent_ownership.has_value() << '\n';
+            for (const auto& attribute : parent_extended.attributes) {
+                std::cerr << "Parent xattr: " << attribute.path << ' '
+                          << domain::hex_encode(std::as_bytes(std::span(attribute.name))) << '='
+                          << domain::hex_encode(attribute.value) << '\n';
+            }
+            for (const auto& warning : parent_extended.warnings) {
+                std::cerr << "Parent metadata warning: " << warning.reason << '\n';
+            }
+        }
         return false;
     }
     const auto spool_uuid = crypto::random_uuid();
@@ -2445,7 +2462,8 @@ domain::Result<Runtime> make_runtime(
     std::uint64_t interrupt_after,
     bool interrupt_main,
     std::size_t jobs,
-    bool progress_enabled
+    bool progress_enabled,
+    bool trace_metadata_reuse
 ) {
     auto unlocked = repository::load_config(repository, password);
     if (!unlocked) {
@@ -2580,6 +2598,7 @@ domain::Result<Runtime> make_runtime(
         jobs,
         ProgressReporter{progress_enabled, std::cerr},
         0,
+        trace_metadata_reuse,
     };
 }
 
@@ -2709,7 +2728,7 @@ domain::Result<BackupReport> backup_add(
     if (!begun) {
         return std::unexpected(begun.error());
     }
-    auto runtime = make_runtime(repository, password, std::move(spec), std::move(parent), std::move(journal).value(), options.revalidate_all, options.full_source_read, options.interrupt_after_chunks_for_testing, options.interrupt_after_main_for_testing, options.jobs, options.progress);
+    auto runtime = make_runtime(repository, password, std::move(spec), std::move(parent), std::move(journal).value(), options.revalidate_all, options.full_source_read, options.interrupt_after_chunks_for_testing, options.interrupt_after_main_for_testing, options.jobs, options.progress, options.trace_metadata_reuse_for_testing);
     if (!runtime) {
         return std::unexpected(runtime.error());
     }
@@ -2785,7 +2804,7 @@ domain::Result<BackupReport> backup_resume(
         }
         parent = *found;
     }
-    auto runtime = make_runtime(repository, password, std::move(*spec), std::move(parent), std::move(journal).value(), options.revalidate_all, false, options.interrupt_after_chunks_for_testing, options.interrupt_after_main_for_testing, options.jobs, options.progress);
+    auto runtime = make_runtime(repository, password, std::move(*spec), std::move(parent), std::move(journal).value(), options.revalidate_all, false, options.interrupt_after_chunks_for_testing, options.interrupt_after_main_for_testing, options.jobs, options.progress, false);
     if (!runtime) {
         return std::unexpected(runtime.error());
     }

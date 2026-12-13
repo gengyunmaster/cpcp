@@ -25,6 +25,7 @@ struct BackupOptions {
     std::vector<std::string> exclude_patterns;
     std::uint64_t interrupt_after_chunks_for_testing = 0;
     bool interrupt_after_main_for_testing = false;
+    bool trace_metadata_reuse_for_testing = false;
     std::size_t jobs = 1;
     bool progress = false;
 };

@@ -261,7 +261,9 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
     require_recorded_xattr(first_attributes, "user.cpcp-text", text);
     require_recorded_xattr(first_attributes, "user.cpcp-directory", directory);
 
-    const auto second = cpcp::application::backup_add(repository, password(), {source}, {}).value().snapshot;
+    cpcp::application::BackupOptions second_options;
+    second_options.trace_metadata_reuse_for_testing = true;
+    const auto second = cpcp::application::backup_add(repository, password(), {source}, second_options).value().snapshot;
     const auto second_file = cpcp::platform::BinaryFile::open_read(source / "file.txt").value();
     const auto second_metadata = second_file.metadata().value();
     const auto current_report = cpcp::platform::read_extended_attributes(source / "file.txt").value();

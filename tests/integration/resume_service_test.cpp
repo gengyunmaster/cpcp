@@ -161,36 +161,13 @@ TEST_CASE("resume repairs a torn tail and restart-files rereads changed sources"
     const auto repository = fixture.path() / "repo";
     const auto source = fixture.path() / "source";
     initialize(repository);
-    std::filesystem::create_directories(source);
-    std::filesystem::create_directory(source / "obsolete-directory");
-    std::error_code symlink_error;
-    std::filesystem::create_symlink("z-file.bin", source / "obsolete-link", symlink_error);
-    const bool symlink_created = !symlink_error;
-    write_pattern(source / "z-file.bin", 2 * 1024 * 1024);
+    write_pattern(source / "file.bin", 2 * 1024 * 1024);
     cpcp::application::BackupOptions options;
     options.compression.level = cpcp::domain::legacy_compression_level;
     options.interrupt_after_chunks_for_testing = 1;
     REQUIRE_FALSE(cpcp::application::backup_add(repository, password(), {source}, options));
     const auto sessions = cpcp::application::backup_status(repository, password()).value();
     REQUIRE(sessions.size() == 1);
-    const auto unlocked = cpcp::repository::load_config(repository, password()).value();
-    auto journal = cpcp::repository::SessionJournal::open(
-        repository,
-        unlocked.config,
-        unlocked.master_key,
-        sessions[0].session_uuid
-    ).value();
-    std::size_t obsolete_records = 0;
-    REQUIRE(journal.replay([&](const cpcp::repository::JournalRecord& record) {
-        if ((record.type == cpcp::repository::JournalRecordType::directory
-                || record.type == cpcp::repository::JournalRecordType::symlink)
-            && record.payload.at("path").get<std::string>().starts_with("obsolete-")) {
-            ++obsolete_records;
-        }
-        return cpcp::domain::Result<void>{};
-    }));
-    REQUIRE(obsolete_records == (symlink_created ? 2U : 1U));
-    REQUIRE(journal.close());
     {
         std::ofstream journal(
             cpcp::repository::journal_path(repository, sessions[0].session_uuid),
@@ -198,11 +175,7 @@ TEST_CASE("resume repairs a torn tail and restart-files rereads changed sources"
         );
         journal << "torn";
     }
-    std::filesystem::remove_all(source / "obsolete-directory");
-    if (symlink_created) {
-        REQUIRE(std::filesystem::remove(source / "obsolete-link"));
-    }
-    write_pattern(source / "z-file.bin", 2 * 1024 * 1024);
+    write_pattern(source / "file.bin", 2 * 1024 * 1024);
     const auto changed = cpcp::application::backup_resume(
         repository,
         password(),
@@ -221,9 +194,91 @@ TEST_CASE("resume repairs a torn tail and restart-files rereads changed sources"
         resume
     ).value();
     REQUIRE(completed.snapshot.stats.files == 1);
-    REQUIRE(completed.snapshot.stats.directories == 0);
-    REQUIRE(completed.snapshot.stats.symlinks == 0);
     REQUIRE(cpcp::application::verify_repository(repository, password(), {}));
+}
+
+TEST_CASE("restart-files discards journaled directories removed from the source") {
+    TestDirectory fixture("resume-removed-directory");
+    const auto repository = fixture.path() / "repo";
+    const auto source = fixture.path() / "source";
+    initialize(repository);
+    write_pattern(source / "obsolete" / "file.bin", 1024 * 1024);
+    cpcp::application::BackupOptions options;
+    options.interrupt_after_chunks_for_testing = 1;
+    REQUIRE_FALSE(cpcp::application::backup_add(repository, password(), {source}, options));
+    const auto sessions = cpcp::application::backup_status(repository, password()).value();
+    REQUIRE(sessions.size() == 1);
+
+    const auto unlocked = cpcp::repository::load_config(repository, password()).value();
+    auto journal = cpcp::repository::SessionJournal::open(
+        repository,
+        unlocked.config,
+        unlocked.master_key,
+        sessions[0].session_uuid
+    ).value();
+    std::size_t directories = 0;
+    REQUIRE(journal.replay([&](const cpcp::repository::JournalRecord& record) {
+        if (record.type == cpcp::repository::JournalRecordType::directory
+            && record.payload.at("path").get<std::string>() == "obsolete") {
+            ++directories;
+        }
+        return cpcp::domain::Result<void>{};
+    }));
+    REQUIRE(directories == 1);
+    REQUIRE(journal.close());
+    std::filesystem::remove_all(source / "obsolete");
+
+    cpcp::application::ResumeOptions resume;
+    resume.restart_files = true;
+    const auto completed = cpcp::application::backup_resume(
+        repository,
+        password(),
+        sessions[0].session_uuid,
+        resume
+    ).value();
+    REQUIRE(completed.snapshot.stats.files == 0);
+    REQUIRE(completed.snapshot.stats.directories == 0);
+    REQUIRE(cpcp::application::verify_repository(repository, password(), {}));
+}
+
+TEST_CASE("resume detects a journaled symlink removed before finalization") {
+    TestDirectory fixture("resume-removed-symlink");
+    const auto repository = fixture.path() / "repo";
+    const auto source = fixture.path() / "source";
+    initialize(repository);
+    write_pattern(source / "file.bin", 1024 * 1024);
+    std::error_code symlink_error;
+    std::filesystem::create_symlink("file.bin", source / "link", symlink_error);
+    if (symlink_error) {
+        SKIP("the test environment cannot create symbolic links");
+    }
+    cpcp::application::BackupOptions options;
+    options.interrupt_after_main_for_testing = true;
+    REQUIRE_FALSE(cpcp::application::backup_add(repository, password(), {source}, options));
+    const auto sessions = cpcp::application::backup_status(repository, password()).value();
+    REQUIRE(sessions.size() == 1);
+    REQUIRE(std::filesystem::remove(source / "link"));
+
+    const auto changed = cpcp::application::backup_resume(
+        repository,
+        password(),
+        sessions[0].session_uuid,
+        {}
+    );
+    REQUIRE_FALSE(changed);
+    REQUIRE(changed.error().code == cpcp::domain::ErrorCode::source_changed);
+    const auto unlocked = cpcp::repository::load_config(repository, password()).value();
+    REQUIRE(cpcp::repository::list_snapshots(
+        repository,
+        unlocked.config,
+        unlocked.master_key
+    ).value().empty());
+    REQUIRE(cpcp::application::backup_discard(
+        repository,
+        password(),
+        sessions[0].session_uuid,
+        true
+    ));
 }
 
 TEST_CASE("resume refuses to commit a reserved main with different recovered records") {

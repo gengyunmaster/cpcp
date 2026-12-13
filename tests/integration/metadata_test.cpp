@@ -228,6 +228,34 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
     const auto initial_metadata = initial_file.metadata().value();
     REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
     const auto first_attributes = snapshot_xattrs(repository, 1);
+    std::optional<cpcp::repository::OwnershipInfo> initial_ownership;
+    std::vector<std::string> initial_warnings;
+    const auto initial_unlocked = cpcp::repository::load_config(repository, password()).value();
+    const auto initial_summaries = cpcp::repository::list_snapshots(
+        repository,
+        initial_unlocked.config,
+        initial_unlocked.master_key
+    ).value();
+    auto initial_reader = cpcp::repository::SnapshotReader::open(
+        repository,
+        initial_unlocked.config,
+        initial_unlocked.master_key,
+        initial_summaries.front()
+    ).value();
+    while (true) {
+        const auto record = initial_reader.next().value();
+        if (!record) {
+            break;
+        }
+        if (record->type == cpcp::crypto::RecordType::ownership) {
+            const auto parsed = cpcp::repository::parse_ownership(*record).value();
+            if (parsed.path == "file.txt") {
+                initial_ownership = parsed;
+            }
+        } else if (record->type == cpcp::crypto::RecordType::metadata_warning) {
+            initial_warnings.push_back(cpcp::repository::parse_metadata_warning(*record).value().reason);
+        }
+    }
     REQUIRE(first_attributes.size() >= 3);
     require_recorded_xattr(first_attributes, "user.cpcp-binary", binary);
     require_recorded_xattr(first_attributes, "user.cpcp-text", text);
@@ -240,15 +268,24 @@ TEST_CASE("extended attributes survive backup, incremental reuse, and opt-in res
     INFO("Initial file: size=" << initial_metadata.size << ", mtime=" << initial_metadata.mtime_seconds << '.' << initial_metadata.mtime_nanoseconds << ", mode=" << initial_metadata.mode << ", uid=" << initial_metadata.uid << ", gid=" << initial_metadata.gid);
     INFO("Current file: size=" << second_metadata.size << ", mtime=" << second_metadata.mtime_seconds << '.' << second_metadata.mtime_nanoseconds << ", mode=" << second_metadata.mode << ", uid=" << second_metadata.uid << ", gid=" << second_metadata.gid);
     INFO("Initial xattr count=" << first_attributes.size() << "; current count=" << current_report.attributes.size());
+    std::string initial_xattr_details;
     for (const auto& attribute : first_attributes) {
-        INFO("Initial xattr: " << attribute.path << ' ' << cpcp::domain::hex_encode(std::as_bytes(std::span(attribute.name))) << '=' << cpcp::domain::hex_encode(attribute.value));
+        initial_xattr_details += attribute.path + " "
+            + cpcp::domain::hex_encode(std::as_bytes(std::span(attribute.name))) + "="
+            + cpcp::domain::hex_encode(attribute.value) + ";";
     }
+    std::string current_xattr_details;
     for (const auto& attribute : current_report.attributes) {
-        INFO("Current xattr: " << cpcp::domain::hex_encode(std::as_bytes(std::span(attribute.name))) << '=' << cpcp::domain::hex_encode(attribute.value));
+        current_xattr_details += cpcp::domain::hex_encode(std::as_bytes(std::span(attribute.name)))
+            + "=" + cpcp::domain::hex_encode(attribute.value) + ";";
     }
-    for (const auto& warning : current_report.warnings) {
-        INFO("Current xattr warning: " << warning);
-    }
+    INFO("Initial xattrs: " << initial_xattr_details);
+    INFO("Current xattrs: " << current_xattr_details);
+    INFO("Initial ownership: present=" << initial_ownership.has_value()
+        << ", uid=" << (initial_ownership ? initial_ownership->uid : 0)
+        << ", gid=" << (initial_ownership ? initial_ownership->gid : 0));
+    INFO("Initial warnings=" << initial_warnings.size()
+        << "; current warnings=" << current_report.warnings.size());
     REQUIRE(second.stats.source_reused_files == 1);
     const auto second_attributes = snapshot_xattrs(repository, 2);
     for (const auto& attribute : second_attributes) {

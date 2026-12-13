@@ -653,6 +653,39 @@ domain::Result<SnapshotWriter> SnapshotWriter::create(
     if (!key) {
         return std::unexpected(key.error());
     }
+    const auto reserved_main = snapshot_main_path(repository, summary);
+    if (std::filesystem::exists(reserved_main)) {
+        storage::SessionSpoolReader existing;
+        const auto opened = existing.open(
+            reserved_main,
+            *key,
+            summary.context,
+            crypto::StreamDomain::snapshot
+        );
+        if (!opened) {
+            return std::unexpected(opened.error());
+        }
+        const auto context_record = existing.next();
+        if (!context_record || !*context_record
+            || (*context_record)->type != crypto::RecordType::context) {
+            return std::unexpected(Error{ErrorCode::integrity, "reserved snapshot has no context record"});
+        }
+        const auto parsed_context = parse_snapshot_context(**context_record);
+        if (!parsed_context || *parsed_context != summary.context) {
+            return std::unexpected(Error{ErrorCode::integrity, "reserved snapshot context mismatch"});
+        }
+        const auto header_record = existing.next();
+        if (!header_record || !*header_record
+            || (*header_record)->type != crypto::RecordType::snapshot_header) {
+            return std::unexpected(Error{ErrorCode::integrity, "reserved snapshot has no header record"});
+        }
+        const auto header = parse_snapshot_header(**header_record);
+        if (!header) {
+            return std::unexpected(header.error());
+        }
+        summary.created_seconds = header->created_seconds;
+        summary.created_nanoseconds = header->created_nanoseconds;
+    }
     auto writer = std::make_unique<storage::SessionSpoolWriter>();
     const auto path = repository / "tmp"
         / (snapshot_basename(context.generation, context.snapshot_uuid) + ".part");
@@ -891,7 +924,7 @@ domain::Result<SnapshotSummary> SnapshotWriter::finish(
 
     const auto temporary = repository_ / "tmp"
         / (snapshot_basename(summary_.context.generation, summary_.context.snapshot_uuid) + ".part");
-    const auto inspect_main = [&](const std::filesystem::path& path) -> domain::Result<void> {
+    const auto inspect_main = [&](const std::filesystem::path& path, bool recovering) -> domain::Result<void> {
         storage::SessionSpoolReader reader;
         const auto opened = reader.open(path, snapshot_key_, summary_.context, crypto::StreamDomain::snapshot);
         if (!opened) {
@@ -944,8 +977,10 @@ domain::Result<SnapshotSummary> SnapshotWriter::finish(
             } else if ((*record)->type == crypto::RecordType::final_summary) {
                 const auto final_stats = parse_final_stats(**record);
                 const auto final_status = parse_final_status(**record);
-                if (!final_stats || !final_status || stats_json(*final_stats) != stats_json(stats)
-                    || *final_status != summary_.status) {
+                if (!final_stats || !final_status
+                    || (!recovering
+                        && (stats_json(*final_stats) != stats_json(stats)
+                            || *final_status != summary_.status))) {
                     return std::unexpected(Error{ErrorCode::integrity, "snapshot final semantics mismatch"});
                 }
             }
@@ -964,9 +999,55 @@ domain::Result<SnapshotSummary> SnapshotWriter::finish(
 
     const auto main_final = snapshot_main_path(repository_, summary_);
     if (std::filesystem::exists(main_final)) {
-        const auto inspected = inspect_main(main_final);
+        const auto inspected = inspect_main(main_final, true);
         if (!inspected) {
             return std::unexpected(inspected.error());
+        }
+        storage::SessionSpoolReader expected_reader;
+        const auto expected_opened = expected_reader.open(
+            temporary,
+            snapshot_key_,
+            summary_.context,
+            crypto::StreamDomain::snapshot
+        );
+        if (!expected_opened) {
+            return std::unexpected(expected_opened.error());
+        }
+        storage::SessionSpoolReader existing_reader;
+        const auto existing_opened = existing_reader.open(
+            main_final,
+            snapshot_key_,
+            summary_.context,
+            crypto::StreamDomain::snapshot
+        );
+        if (!existing_opened) {
+            return std::unexpected(existing_opened.error());
+        }
+        while (true) {
+            auto expected = expected_reader.next();
+            auto existing = existing_reader.next();
+            if (!expected || !existing) {
+                return std::unexpected(Error{
+                    ErrorCode::integrity,
+                    "could not compare the reserved snapshot with recovered records",
+                });
+            }
+            if (expected->has_value() != existing->has_value()) {
+                return std::unexpected(Error{
+                    ErrorCode::conflict,
+                    "reserved main snapshot differs from recovered records; discard the session",
+                });
+            }
+            if (!expected->has_value()) {
+                break;
+            }
+            if ((*expected)->type != (*existing)->type
+                || (*expected)->plaintext != (*existing)->plaintext) {
+                return std::unexpected(Error{
+                    ErrorCode::conflict,
+                    "reserved main snapshot differs from recovered records; discard the session",
+                });
+            }
         }
         std::error_code error;
         std::filesystem::remove(temporary, error);
@@ -974,7 +1055,7 @@ domain::Result<SnapshotSummary> SnapshotWriter::finish(
             return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
         }
     } else {
-        const auto inspected = inspect_main(temporary);
+        const auto inspected = inspect_main(temporary, false);
         if (!inspected) {
             return std::unexpected(inspected.error());
         }

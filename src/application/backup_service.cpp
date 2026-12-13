@@ -1205,6 +1205,7 @@ domain::Result<bool> reuse_parent_file(
             ? json{{"uid", ownership->uid}, {"gid", ownership->gid}, {"mode", ownership->mode}}
             : json(nullptr)},
         {"extended_metadata", extended_metadata_json(extended)},
+        {"source_reused", true},
         {"new_chunks", 0},
         {"deduplicated_chunks", chunk_count},
     }, true);
@@ -1477,6 +1478,7 @@ domain::Result<void> capture_file(
             ? json{{"uid", before.uid}, {"gid", before.gid}, {"mode", before.mode}}
             : json(nullptr)},
         {"extended_metadata", extended_metadata_json(active->extended_metadata)},
+        {"source_reused", false},
         {"new_chunks", active->new_chunks},
         {"deduplicated_chunks", active->deduplicated_chunks},
     }, true);
@@ -1651,6 +1653,9 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
             if (!root) {
                 return std::unexpected(root.error());
             }
+            if (record.sequence < restarts.at(directory->root)) {
+                return {};
+            }
             const auto appended = runtime.writer.append_directory(*directory);
             if (!appended) {
                 return appended;
@@ -1685,6 +1690,9 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
             if (!root) {
                 return std::unexpected(root.error());
             }
+            if (record.sequence < restarts.at(link->root)) {
+                return {};
+            }
             const auto appended = runtime.writer.append_symlink(*link);
             if (!appended) {
                 return appended;
@@ -1706,6 +1714,10 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
             ++runtime.stats.symlinks;
         } else if (record.type == JournalRecordType::policy_skip || record.type == JournalRecordType::failure) {
             const auto index = record.payload.at("root").get<std::uint32_t>();
+            const auto root = root_for_payload(index);
+            if (!root) {
+                return std::unexpected(root.error());
+            }
             if (record.sequence < restarts.at(index)) {
                 return {};
             }
@@ -1723,10 +1735,6 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
                     return appended;
                 }
                 ++runtime.failed;
-            }
-            const auto root = root_for_payload(index);
-            if (!root) {
-                return std::unexpected(root.error());
             }
             return runtime.processed.add((*root)->uuid, record.payload.at("path").get<std::string>(), {});
         } else if (record.type == JournalRecordType::file_complete) {
@@ -1826,6 +1834,9 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
                 return added;
             }
             ++runtime.stats.files;
+            if (record.payload.value("source_reused", false)) {
+                ++runtime.stats.source_reused_files;
+            }
             runtime.stats.logical_bytes += file->size;
             runtime.stats.new_chunks += record.payload.at("new_chunks").get<std::uint64_t>();
             runtime.stats.deduplicated_chunks += record.payload.at("deduplicated_chunks").get<std::uint64_t>();
@@ -2190,24 +2201,29 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
         return std::unexpected(seen_finished.error());
     }
     const auto sources_verified = runtime.journal.replay([&](const repository::JournalRecord& record) -> domain::Result<void> {
-        if (record.type != JournalRecordType::directory && record.type != JournalRecordType::file_complete) {
+        if (record.type != JournalRecordType::directory
+            && record.type != JournalRecordType::file_complete
+            && record.type != JournalRecordType::symlink) {
             return {};
         }
         std::uint32_t root_index = 0;
         std::string path;
-        if (record.type == JournalRecordType::directory) {
-            root_index = record.payload.at("root").get<std::uint32_t>();
-            path = record.payload.at("path").get<std::string>();
-        } else {
+        if (record.type == JournalRecordType::file_complete) {
             const auto file = parse_file(record.payload.at("file"));
             if (!file) {
                 return std::unexpected(file.error());
             }
-            if (record.sequence < restarts.at(file->root)) {
-                return {};
-            }
             root_index = file->root;
             path = file->path;
+        } else {
+            root_index = record.payload.at("root").get<std::uint32_t>();
+            path = record.payload.at("path").get<std::string>();
+        }
+        if (root_index >= restarts.size() || record.sequence < restarts[root_index]) {
+            if (root_index >= restarts.size()) {
+                return std::unexpected(Error{ErrorCode::integrity, "journal source check references an invalid root"});
+            }
+            return {};
         }
         const auto root = std::ranges::find_if(runtime.spec.roots, [&](const RootInfo& candidate) {
             return candidate.index == root_index;

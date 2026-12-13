@@ -84,6 +84,35 @@ TEST_CASE("incremental backups distinguish source reuse from full source reads")
     std::filesystem::remove_all(root);
 }
 
+TEST_CASE("resume retains source reuse accounting in recovered statistics") {
+    const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "incremental-resume-accounting-test";
+    std::filesystem::remove_all(root);
+    const auto repository = root / "repo";
+    const auto source = root / "source";
+    std::filesystem::create_directories(source);
+    std::ofstream(source / "a.txt") << "hello";
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+    REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
+
+    cpcp::application::BackupOptions interrupted;
+    interrupted.interrupt_after_main_for_testing = true;
+    REQUIRE_FALSE(cpcp::application::backup_add(repository, password(), {source}, interrupted));
+    const auto sessions = cpcp::application::backup_status(repository, password()).value();
+    REQUIRE(sessions.size() == 1);
+    const auto resumed = cpcp::application::backup_resume(
+        repository,
+        password(),
+        sessions.front().session_uuid,
+        {}
+    ).value();
+    REQUIRE(resumed.snapshot.stats.source_reused_files == 1);
+    REQUIRE(cpcp::application::verify_repository(repository, password(), {}));
+    std::filesystem::remove_all(root);
+}
+
 TEST_CASE("bounded compression workers preserve snapshot ordering and content") {
     const auto root = std::filesystem::path(CPCP_TEST_TEMP_DIR) / "bounded-jobs-test";
     std::filesystem::remove_all(root);

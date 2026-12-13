@@ -161,6 +161,9 @@ TEST_CASE("resume repairs a torn tail and restart-files rereads changed sources"
     const auto repository = fixture.path() / "repo";
     const auto source = fixture.path() / "source";
     initialize(repository);
+    std::filesystem::create_directories(source);
+    std::filesystem::create_directory(source / "obsolete-directory");
+    std::filesystem::create_symlink("file.bin", source / "obsolete-link");
     write_pattern(source / "file.bin", 2 * 1024 * 1024);
     cpcp::application::BackupOptions options;
     options.compression.level = cpcp::domain::legacy_compression_level;
@@ -168,6 +171,24 @@ TEST_CASE("resume repairs a torn tail and restart-files rereads changed sources"
     REQUIRE_FALSE(cpcp::application::backup_add(repository, password(), {source}, options));
     const auto sessions = cpcp::application::backup_status(repository, password()).value();
     REQUIRE(sessions.size() == 1);
+    const auto unlocked = cpcp::repository::load_config(repository, password()).value();
+    auto journal = cpcp::repository::SessionJournal::open(
+        repository,
+        unlocked.config,
+        unlocked.master_key,
+        sessions[0].session_uuid
+    ).value();
+    std::size_t obsolete_records = 0;
+    REQUIRE(journal.replay([&](const cpcp::repository::JournalRecord& record) {
+        if ((record.type == cpcp::repository::JournalRecordType::directory
+                || record.type == cpcp::repository::JournalRecordType::symlink)
+            && record.payload.at("path").get<std::string>().starts_with("obsolete-")) {
+            ++obsolete_records;
+        }
+        return cpcp::domain::Result<void>{};
+    }));
+    REQUIRE(obsolete_records == 2);
+    REQUIRE(journal.close());
     {
         std::ofstream journal(
             cpcp::repository::journal_path(repository, sessions[0].session_uuid),
@@ -175,6 +196,8 @@ TEST_CASE("resume repairs a torn tail and restart-files rereads changed sources"
         );
         journal << "torn";
     }
+    std::filesystem::remove_all(source / "obsolete-directory");
+    REQUIRE(std::filesystem::remove(source / "obsolete-link"));
     write_pattern(source / "file.bin", 2 * 1024 * 1024);
     const auto changed = cpcp::application::backup_resume(
         repository,
@@ -194,7 +217,47 @@ TEST_CASE("resume repairs a torn tail and restart-files rereads changed sources"
         resume
     ).value();
     REQUIRE(completed.snapshot.stats.files == 1);
+    REQUIRE(completed.snapshot.stats.directories == 0);
+    REQUIRE(completed.snapshot.stats.symlinks == 0);
     REQUIRE(cpcp::application::verify_repository(repository, password(), {}));
+}
+
+TEST_CASE("resume refuses to commit a reserved main with different recovered records") {
+    TestDirectory fixture("resume-main-conflict");
+    const auto repository = fixture.path() / "repo";
+    const auto source = fixture.path() / "source";
+    initialize(repository);
+    write_pattern(source / "file.bin", 1024 * 1024);
+
+    cpcp::application::BackupOptions interrupted;
+    interrupted.interrupt_after_main_for_testing = true;
+    REQUIRE_FALSE(cpcp::application::backup_add(repository, password(), {source}, interrupted));
+    const auto sessions = cpcp::application::backup_status(repository, password()).value();
+    REQUIRE(sessions.size() == 1);
+    write_pattern(source / "file.bin", 2 * 1024 * 1024);
+
+    cpcp::application::ResumeOptions resume;
+    resume.restart_files = true;
+    const auto conflict = cpcp::application::backup_resume(
+        repository,
+        password(),
+        sessions[0].session_uuid,
+        resume
+    );
+    REQUIRE_FALSE(conflict);
+    REQUIRE(conflict.error().code == cpcp::domain::ErrorCode::conflict);
+    const auto unlocked = cpcp::repository::load_config(repository, password()).value();
+    REQUIRE(cpcp::repository::list_snapshots(
+        repository,
+        unlocked.config,
+        unlocked.master_key
+    ).value().empty());
+    REQUIRE(cpcp::application::backup_discard(
+        repository,
+        password(),
+        sessions[0].session_uuid,
+        true
+    ));
 }
 
 TEST_CASE("resume remaps roots explicitly and discard removes only session state") {

@@ -903,6 +903,7 @@ domain::Result<RestoreReport> restore_snapshot(
     std::optional<crypto::FileIdentityBuilder> identity;
     std::optional<platform::BinaryFile> output;
     std::filesystem::path temporary;
+    std::optional<RemoveFile> temporary_cleanup;
     std::vector<std::pair<DirectoryInfo, std::filesystem::path>> directories;
     std::uint64_t expected_batch = 0;
     std::uint64_t progress_bytes = 0;
@@ -1066,6 +1067,7 @@ domain::Result<RestoreReport> restore_snapshot(
                 return std::unexpected(created_output.error());
             }
             output.emplace(std::move(created_output).value());
+            temporary_cleanup.emplace(temporary);
             identity.emplace();
             const auto initialized = identity->initialize(
                 *id_key,
@@ -1187,6 +1189,7 @@ domain::Result<RestoreReport> restore_snapshot(
             current.reset();
             identity.reset();
             output.reset();
+            temporary_cleanup.reset();
             temporary.clear();
             break;
         }

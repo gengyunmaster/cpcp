@@ -251,6 +251,7 @@ bool metadata_matches(
         && source.size == snapshot.size
         && source.mtime_seconds == snapshot.mtime_seconds
         && source.mtime_nanoseconds == snapshot.mtime_nanoseconds
+        && source.mode == snapshot.mode
         && source.native == snapshot.native;
 }
 

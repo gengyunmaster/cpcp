@@ -190,6 +190,8 @@ TEST_CASE("ownership and privileged permission bits require explicit restoration
     strict.destination = root / "restored-strict";
     strict.strict_metadata = true;
     REQUIRE_FALSE(cpcp::application::restore_snapshot(repository, password(), 3, strict));
+    REQUIRE(std::filesystem::is_directory(strict.destination / "tmp"));
+    REQUIRE(std::filesystem::is_empty(strict.destination / "tmp"));
     std::filesystem::remove_all(root);
 }
 #endif

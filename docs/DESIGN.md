@@ -708,7 +708,7 @@ Three modes are available:
 
 | Mode | Operations | Meaning of a match |
 | --- | --- | --- |
-| Default metadata check | Compare type, size, and modification time | Source metadata matches the snapshot; content and repository health were not established |
+| Default metadata check | Compare type, size, modification time, recorded permission mode, and selected native attributes | Source metadata in that bounded set matches the snapshot; content, ownership, xattrs, and repository health were not established |
 | `--content` | Stream the source and compare its file content ID | The bytes read from the source match the plaintext identity recorded in the snapshot |
 | `--content --verify-repo` | Also authenticate and validate every chunk needed for the matched files | The source matches and the required repository objects passed full content validation at check time |
 
@@ -778,7 +778,7 @@ create a temporary file on the destination filesystem
   -> atomically publish to the final path only if overwrite policy permits it
 ```
 
-The default is to refuse overwriting existing paths. `--overwrite` requires confirmation or `--yes`, and `--dry-run` reports planned changes without writing them. `--path` may be repeated to restore several exact root-relative paths in one authenticated manifest pass and destination plan. Every requested path must exist; any missing path fails the operation before destination creation. Overlapping selections are materialized only once, and the JSON report includes the requested `paths`. A dry-run validates the selected manifest and destination plan but does not imply that every referenced chunk has passed deep content verification; its report states this scope.
+The default is to refuse overwriting existing paths. `--overwrite` requires confirmation or `--yes`, and `--dry-run` reports planned changes without writing them. Active temporary files are removed on failures before publication; a failure after final publication is reported without pretending that the whole directory tree was rolled back. `--path` may be repeated to restore several exact root-relative paths in one authenticated manifest pass and destination plan. Every requested path must exist; any missing path fails the operation before destination creation. Overlapping selections are materialized only once, and the JSON report includes the requested `paths`. A dry-run validates the selected manifest and destination plan but does not imply that every referenced chunk has passed deep content verification; its report states this scope.
 
 Restoration must constrain every output to the selected destination, reject traversal and absolute paths, and avoid following attacker-controlled symbolic links during path creation. Handle-relative traversal or an equivalent platform mechanism is preferred over repeated path-string checks.
 

@@ -209,4 +209,35 @@ TEST_CASE("backup check reports recursive differences and assurance levels") {
     REQUIRE(callbacks == 0);
 }
 
+#ifndef _WIN32
+TEST_CASE("backup check reports permission-only changes") {
+    TestDirectory fixture("backup-check-permissions");
+    const auto repository = fixture.path() / "repo";
+    const auto source = fixture.path() / "source";
+    write_file(source / "file.txt", "content");
+    cpcp::repository::ConfigOptions config;
+    config.kdf = {8192, 1};
+    config.chunk_size = 1024 * 1024;
+    REQUIRE(cpcp::application::initialize_repository(repository, password(), config));
+    REQUIRE(cpcp::application::backup_add(repository, password(), {source}, {}));
+
+    CheckOptions options;
+    options.source = source;
+    REQUIRE(check(repository, options).first.at("file.txt") == "metadata-match");
+    std::filesystem::permissions(
+        source / "file.txt",
+        std::filesystem::perms::owner_write,
+        std::filesystem::perm_options::remove
+    );
+    const auto [events, report] = check(repository, options);
+    REQUIRE(events.at("file.txt") == "changed");
+    REQUIRE(report.differences == 1);
+
+    options.content = true;
+    const auto [content_events, content_report] = check(repository, options);
+    REQUIRE(content_events.at("file.txt") == "changed");
+    REQUIRE(content_report.differences == 1);
+}
+#endif
+
 }

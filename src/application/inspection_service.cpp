@@ -502,6 +502,31 @@ domain::Result<bool> plan_restore_destinations(
         const auto key = collision_key(native, options.sanitize_names);
         return destinations->add(domain::Uuid{}, key, {});
     };
+    const auto check_leaf_destination = [&](std::uint32_t root, const std::string& relative) -> domain::Result<void> {
+        const auto output = output_path(
+            options.destination,
+            summary,
+            root,
+            relative,
+            options.strip_root,
+            options.sanitize_names
+        );
+        std::error_code status_error;
+        const auto status = std::filesystem::symlink_status(output, status_error);
+        if (status_error == std::errc::no_such_file_or_directory) {
+            return {};
+        }
+        if (status_error) {
+            return std::unexpected(Error{ErrorCode::permanent_io, status_error.message()});
+        }
+        if (std::filesystem::exists(status) && !options.overwrite) {
+            return std::unexpected(Error{
+                ErrorCode::conflict,
+                "restore destination already exists; use --overwrite --yes to replace it: " + output.string(),
+            });
+        }
+        return {};
+    };
     for (const auto& root : summary.roots) {
         if (selected_restore_root(summary, options, root.index)) {
             const auto added = add(root.index, "");
@@ -549,6 +574,10 @@ domain::Result<bool> plan_restore_destinations(
                 continue;
             }
             unmatched_paths.erase(file->path);
+            const auto available = check_leaf_destination(file->root, file->path);
+            if (!available) {
+                return std::unexpected(available.error());
+            }
             const auto added = add(file->root, file->path);
             if (!added) {
                 return std::unexpected(added.error());
@@ -563,6 +592,10 @@ domain::Result<bool> plan_restore_destinations(
                 continue;
             }
             unmatched_paths.erase(link->path);
+            const auto available = check_leaf_destination(link->root, link->path);
+            if (!available) {
+                return std::unexpected(available.error());
+            }
             const auto added = add(link->root, link->path);
             if (!added) {
                 return std::unexpected(added.error());

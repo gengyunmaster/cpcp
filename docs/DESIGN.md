@@ -784,7 +784,7 @@ Restoration must constrain every output to the selected destination, reject trav
 
 Invalid target names, reserved Windows names, and case collisions fail explicitly by default. An opt-in `--sanitize-names` mode deterministically escapes affected components with uppercase `%HH` bytes, including `%`, Windows separators/control characters, reserved device names, and trailing dots or spaces. It writes `cpcp-name-map.ndjson` (or `--name-map`) with schema `cpcp.restore-name-map.v1`, original root/path, and the actual destination-relative path. Every restored component receives collision detection; case folding is applied to mapped names for the cross-platform sanitization plan. Silent lossy renaming is prohibited.
 
-Restore `--dry-run` validates the complete selected manifest and destination mapping, including collisions, without creating the destination, temporary files, name maps, or changing metadata. Its report scope is `full-manifest-and-destination-plan`; it does not claim deep validation of every referenced chunk.
+Restore `--dry-run` validates the complete selected manifest and destination mapping, including internal collisions and existing leaf destinations that would require overwrite approval, without creating the destination, temporary files, name maps, or changing metadata. Its report scope is `full-manifest-and-destination-plan`; it does not claim deep validation of every referenced chunk.
 
 Directory metadata is applied after child entries where necessary. A partial restore or unsupported metadata is reported clearly; a whole directory-tree restore is not claimed to be atomic.
 

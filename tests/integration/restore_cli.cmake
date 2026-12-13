@@ -133,6 +133,20 @@ endif()
 
 execute_process(
     COMMAND "${CPCP_EXECUTABLE}" snapshot restore latest --to "${restored}"
+        --dry-run --repo "${repo}" --password-file "${password}"
+    RESULT_VARIABLE dry_conflict_result
+    ERROR_VARIABLE dry_conflict_error
+)
+if(NOT dry_conflict_result EQUAL 1)
+    message(FATAL_ERROR "Dry-run missed an existing destination: ${dry_conflict_error}")
+endif()
+file(READ "${restored}/source/a.txt" after_dry_contents)
+if(NOT after_dry_contents STREQUAL "hello")
+    message(FATAL_ERROR "Dry-run changed the existing destination")
+endif()
+
+execute_process(
+    COMMAND "${CPCP_EXECUTABLE}" snapshot restore latest --to "${restored}"
         --repo "${repo}" --password-file "${password}"
     RESULT_VARIABLE conflict_result
     ERROR_VARIABLE conflict_error

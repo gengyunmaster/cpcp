@@ -1552,32 +1552,6 @@ domain::Result<BrowseReport> browse_snapshot(
         return std::unexpected(reader.error());
     }
 
-    const auto glob_match = [](std::string_view pattern, std::string_view text) {
-        std::size_t pattern_index = 0;
-        std::size_t text_index = 0;
-        std::size_t star = std::string_view::npos;
-        std::size_t star_text = 0;
-        while (text_index < text.size()) {
-            if (pattern_index < pattern.size()
-                && (pattern[pattern_index] == '?' || pattern[pattern_index] == text[text_index])) {
-                ++pattern_index;
-                ++text_index;
-            } else if (pattern_index < pattern.size() && pattern[pattern_index] == '*') {
-                star = pattern_index++;
-                star_text = text_index;
-            } else if (star != std::string_view::npos) {
-                pattern_index = star + 1;
-                text_index = ++star_text;
-            } else {
-                return false;
-            }
-        }
-        while (pattern_index < pattern.size() && pattern[pattern_index] == '*') {
-            ++pattern_index;
-        }
-        return pattern_index == pattern.size();
-    };
-
     std::uint64_t matches = 0;
     const auto emit = [&](SnapshotEntry entry) -> domain::Result<void> {
         if (options.entry_type && entry.type != *options.entry_type) {
@@ -1596,7 +1570,7 @@ domain::Result<BrowseReport> browse_snapshot(
                 && entry.path[options.path_prefix.size()] == '/')) {
             return {};
         }
-        if (!options.glob.empty() && !glob_match(options.glob, entry.path)) {
+        if (!options.glob.empty() && !domain::glob_match(options.glob, entry.path)) {
             return {};
         }
         const auto accepted = sink(entry);

@@ -2,38 +2,16 @@
 
 #include "application/credentials.hpp"
 #include "cli/errors.hpp"
+#include "cli/parsing.hpp"
 
 #include <nlohmann/json.hpp>
 
-#include <charconv>
 #include <iostream>
 #include <utility>
 
 namespace cpcp::cli {
 
 namespace {
-
-domain::Result<application::SnapshotRequest> parse_snapshot_request(const std::string& selector) {
-    application::SnapshotRequest request;
-    if (selector == "latest") {
-        return request;
-    }
-    if (selector == "latest-complete") {
-        request.latest_complete = true;
-        return request;
-    }
-    std::uint64_t generation = 0;
-    const auto parsed = std::from_chars(
-        selector.data(),
-        selector.data() + selector.size(),
-        generation
-    );
-    if (selector.empty() || parsed.ec != std::errc{} || parsed.ptr != selector.data() + selector.size()) {
-        return std::unexpected(domain::Error{domain::ErrorCode::usage, "invalid snapshot generation"});
-    }
-    request.generation = generation;
-    return request;
-}
 
 nlohmann::json compression_json(const repository::SnapshotSummary& summary) {
     const bool automatic = summary.compression.mode == domain::CompressionMode::automatic;
@@ -62,14 +40,6 @@ nlohmann::json event_json(const application::CheckEvent& event) {
         {"reason", event.reason.empty() ? nlohmann::json(nullptr) : nlohmann::json(event.reason)},
         {"size", std::to_string(event.size)},
     };
-}
-
-domain::Result<domain::Uuid> parse_session_id(const std::string& text) {
-    const auto session = domain::hex_decode<16>(text);
-    if (!session) {
-        return std::unexpected(domain::Error{domain::ErrorCode::usage, "session ID must be 32 lowercase hexadecimal characters"});
-    }
-    return *session;
 }
 
 }
@@ -148,25 +118,12 @@ int run_backup_check_command(
         return report_error(request.error());
     }
     check.snapshot = *request;
-    if (!root_selector.empty()) {
-        if (root_selector.starts_with("index:")) {
-            std::uint32_t index = 0;
-            const auto* first = root_selector.data() + 6;
-            const auto* last = root_selector.data() + root_selector.size();
-            const auto parsed = std::from_chars(first, last, index);
-            if (parsed.ec != std::errc{} || parsed.ptr != last) {
-                return report_error(domain::Error{domain::ErrorCode::usage, "invalid root index"});
-            }
-            check.root = index;
-        } else if (root_selector.starts_with("label:") && root_selector.size() > 6) {
-            check.root_label = root_selector.substr(6);
-        } else {
-            return report_error(domain::Error{
-                domain::ErrorCode::usage,
-                "root selector must use index:<n> or label:<name>",
-            });
-        }
+    const auto selected_root = parse_root_selector(root_selector);
+    if (!selected_root) {
+        return report_error(selected_root.error());
     }
+    check.root = selected_root->index;
+    check.root_label = selected_root->label;
 
     auto password = application::read_password(
         options.config.password_file,

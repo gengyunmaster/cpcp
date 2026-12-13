@@ -479,89 +479,12 @@ domain::Result<void> capture_extended_metadata(
     return {};
 }
 
-bool valid_utf8(std::string_view input) {
-    const auto* bytes = reinterpret_cast<const unsigned char*>(input.data());
-    std::size_t index = 0;
-    while (index < input.size()) {
-        const auto first = bytes[index++];
-        if (first <= 0x7f) {
-            continue;
-        }
-        std::size_t continuation = 0;
-        unsigned int codepoint = 0;
-        unsigned int minimum = 0;
-        if ((first & 0xe0) == 0xc0) {
-            continuation = 1;
-            codepoint = first & 0x1f;
-            minimum = 0x80;
-        } else if ((first & 0xf0) == 0xe0) {
-            continuation = 2;
-            codepoint = first & 0x0f;
-            minimum = 0x800;
-        } else if ((first & 0xf8) == 0xf0) {
-            continuation = 3;
-            codepoint = first & 0x07;
-            minimum = 0x10000;
-        } else {
-            return false;
-        }
-        if (index + continuation > input.size()) {
-            return false;
-        }
-        for (std::size_t count = 0; count < continuation; ++count) {
-            const auto next = bytes[index++];
-            if ((next & 0xc0) != 0x80) {
-                return false;
-            }
-            codepoint = (codepoint << 6) | (next & 0x3f);
-        }
-        if (codepoint < minimum || codepoint > 0x10ffff
-            || (codepoint >= 0xd800 && codepoint <= 0xdfff)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-std::string display_path(const std::string& path) {
-    if (valid_utf8(path)) {
-        return path;
-    }
-    return "hex:" + domain::hex_encode(std::as_bytes(std::span(path)));
-}
-
-bool glob_match(std::string_view pattern, std::string_view text) {
-    std::size_t pattern_index = 0;
-    std::size_t text_index = 0;
-    std::size_t star = std::string_view::npos;
-    std::size_t star_text = 0;
-    while (text_index < text.size()) {
-        if (pattern_index < pattern.size()
-            && (pattern[pattern_index] == '?' || pattern[pattern_index] == text[text_index])) {
-            ++pattern_index;
-            ++text_index;
-        } else if (pattern_index < pattern.size() && pattern[pattern_index] == '*') {
-            star = pattern_index++;
-            star_text = text_index;
-        } else if (star != std::string_view::npos) {
-            pattern_index = star + 1;
-            text_index = ++star_text;
-        } else {
-            return false;
-        }
-    }
-    while (pattern_index < pattern.size() && pattern[pattern_index] == '*') {
-        ++pattern_index;
-    }
-    return pattern_index == pattern.size();
-}
-
 std::optional<std::string> exclusion_reason(
     const repository::SelectionPolicy& selection,
     const std::string& path
 ) {
     for (const auto& pattern : selection.exclusions) {
-        if (glob_match(pattern, path)) {
+        if (domain::glob_match(pattern, path)) {
             return "excluded: " + pattern;
         }
     }
@@ -1940,8 +1863,8 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
                 }
                 return {};
             };
-            if (!valid_utf8(relative)) {
-                const auto displayed = display_path(relative);
+            if (!domain::valid_utf8(relative)) {
+                const auto displayed = domain::display_path(relative);
                 const auto previous = runtime.processed.find(root.uuid, displayed);
                 if (!previous) {
                     return std::unexpected(previous.error());
@@ -2062,7 +1985,7 @@ domain::Result<BackupReport> execute(Runtime runtime, bool resumed) {
                 }
                 if (!*previous) {
                     const auto link = symlink_info(root.index, relative, entry.path());
-                    if (!valid_utf8(link.target)) {
+                    if (!domain::valid_utf8(link.target)) {
                         const auto skipped = runtime.writer.append_policy_skip(PolicySkip{root.index, relative, "non-UTF-8 symlink target"});
                         if (!skipped) {
                             return std::unexpected(skipped.error());
@@ -2358,7 +2281,7 @@ domain::Result<BackupReport> plan_backup(
         if (path_prefix(canonical_repository, root)) {
             return std::unexpected(Error{ErrorCode::usage, "repository cannot be its own source root"});
         }
-        if (!valid_utf8(root.string())) {
+        if (!domain::valid_utf8(root.string())) {
             return std::unexpected(Error{ErrorCode::unsupported, "source root path is not valid UTF-8"});
         }
         const auto root_device = path_device(root);
@@ -2380,7 +2303,7 @@ domain::Result<BackupReport> plan_backup(
                 }
                 return {};
             };
-            if (!valid_utf8(relative)) {
+            if (!domain::valid_utf8(relative)) {
                 if (options.unsupported_fail) {
                     ++failed;
                 } else {
@@ -2417,7 +2340,7 @@ domain::Result<BackupReport> plan_backup(
                 }
             } else if (std::filesystem::is_symlink(status)) {
                 const auto target = std::filesystem::read_symlink(entry.path()).generic_string();
-                if (valid_utf8(target)) {
+                if (domain::valid_utf8(target)) {
                     ++summary.stats.symlinks;
                 } else {
                     ++skipped;
@@ -2751,7 +2674,7 @@ domain::Result<BackupReport> backup_add(
         if (path_prefix(canonical_repository, root)) {
             return std::unexpected(Error{ErrorCode::usage, "repository cannot be its own source root"});
         }
-        if (!valid_utf8(root.string())) {
+        if (!domain::valid_utf8(root.string())) {
             return std::unexpected(Error{ErrorCode::unsupported, "source root path is not valid UTF-8"});
         }
         RootInfo info;

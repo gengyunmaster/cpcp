@@ -3,11 +3,11 @@
 #include "application/credentials.hpp"
 #include "application/diff_service.hpp"
 #include "cli/errors.hpp"
+#include "cli/parsing.hpp"
 #include "platform/lock.hpp"
 
 #include <nlohmann/json.hpp>
 
-#include <charconv>
 #include <iostream>
 #include <utility>
 
@@ -81,28 +81,6 @@ nlohmann::json summary_json(const repository::SnapshotSummary& summary) {
         {"stats", stats_json(summary.stats)},
         {"verification_scope", "authenticated-summary-and-main-length"},
     };
-}
-
-domain::Result<application::SnapshotRequest> parse_snapshot_request(const std::string& selector) {
-    application::SnapshotRequest request;
-    if (selector == "latest") {
-        return request;
-    }
-    if (selector == "latest-complete") {
-        request.latest_complete = true;
-        return request;
-    }
-    std::uint64_t generation = 0;
-    const auto parsed = std::from_chars(
-        selector.data(),
-        selector.data() + selector.size(),
-        generation
-    );
-    if (selector.empty() || parsed.ec != std::errc{} || parsed.ptr != selector.data() + selector.size()) {
-        return std::unexpected(Error{ErrorCode::usage, "invalid snapshot generation"});
-    }
-    request.generation = generation;
-    return request;
 }
 
 nlohmann::json entry_json(const application::SnapshotEntry& entry) {
@@ -452,22 +430,12 @@ int run_snapshot_browse_command(
         return report_error(request.error());
     }
     browse.snapshot = *request;
-    if (!root_selector.empty()) {
-        if (root_selector.starts_with("index:")) {
-            std::uint32_t index = 0;
-            const auto* first = root_selector.data() + 6;
-            const auto* last = root_selector.data() + root_selector.size();
-            const auto parsed = std::from_chars(first, last, index);
-            if (parsed.ec != std::errc{} || parsed.ptr != last) {
-                return report_error(Error{ErrorCode::usage, "invalid root index"});
-            }
-            browse.root = index;
-        } else if (root_selector.starts_with("label:") && root_selector.size() > 6) {
-            browse.root_label = root_selector.substr(6);
-        } else {
-            return report_error(Error{ErrorCode::usage, "root selector must use index:<n> or label:<name>"});
-        }
+    const auto selected_root = parse_root_selector(root_selector);
+    if (!selected_root) {
+        return report_error(selected_root.error());
     }
+    browse.root = selected_root->index;
+    browse.root_label = selected_root->label;
 
     auto password = application::read_password(
         options.config.password_file,

@@ -134,6 +134,7 @@ add_library(cpcp_cli STATIC
     src/cli/inspection_command.cpp
     src/cli/key_command.cpp
     src/cli/lifecycle_command.cpp
+    src/cli/parsing.cpp
     src/cli/probe_command.cpp
     src/cli/recovery_command.cpp
 )

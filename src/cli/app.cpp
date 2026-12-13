@@ -5,6 +5,7 @@
 #include "cli/inspection_command.hpp"
 #include "cli/key_command.hpp"
 #include "cli/lifecycle_command.hpp"
+#include "cli/parsing.hpp"
 #include "cli/probe_command.hpp"
 #include "cli/recovery_command.hpp"
 #include "cli/errors.hpp"
@@ -469,38 +470,13 @@ int run(int argc, char** argv) {
             quiet,
             inspection_options.config.json || inspection_options.ndjson
         );
-        if (!root_selector.empty()) {
-            if (root_selector.starts_with("label:") && root_selector.size() > 6) {
-                restore_options.root_label = root_selector.substr(6);
-                command_result = run_restore_command(
-                    inspection_options,
-                    restore_selector,
-                    restore_options
-                );
-                return;
-            }
-            if (!root_selector.starts_with("index:")) {
-                command_result = report_error(domain::Error{
-                    domain::ErrorCode::usage,
-                    "root selector must use index:<n> or label:<name>",
-                });
-                return;
-            }
-            std::uint32_t value = 0;
-            const auto parsed = std::from_chars(
-                root_selector.data() + 6,
-                root_selector.data() + root_selector.size(),
-                value
-            );
-            if (parsed.ec != std::errc{} || parsed.ptr != root_selector.data() + root_selector.size()) {
-                command_result = report_error(domain::Error{
-                    domain::ErrorCode::usage,
-                    "invalid root index",
-                });
-                return;
-            }
-            restore_options.root = value;
+        const auto selected_root = parse_root_selector(root_selector);
+        if (!selected_root) {
+            command_result = report_error(selected_root.error());
+            return;
         }
+        restore_options.root = selected_root->index;
+        restore_options.root_label = selected_root->label;
         command_result = run_restore_command(
             inspection_options,
             restore_selector,

@@ -58,38 +58,12 @@ bool selected_path(const std::string& path, const std::string& selection) {
             && path[selection.size()] == '/');
 }
 
-bool glob_match(std::string_view pattern, std::string_view text) {
-    std::size_t pattern_index = 0;
-    std::size_t text_index = 0;
-    std::size_t star = std::string_view::npos;
-    std::size_t star_text = 0;
-    while (text_index < text.size()) {
-        if (pattern_index < pattern.size()
-            && (pattern[pattern_index] == '?' || pattern[pattern_index] == text[text_index])) {
-            ++pattern_index;
-            ++text_index;
-        } else if (pattern_index < pattern.size() && pattern[pattern_index] == '*') {
-            star = pattern_index++;
-            star_text = text_index;
-        } else if (star != std::string_view::npos) {
-            pattern_index = star + 1;
-            text_index = ++star_text;
-        } else {
-            return false;
-        }
-    }
-    while (pattern_index < pattern.size() && pattern[pattern_index] == '*') {
-        ++pattern_index;
-    }
-    return pattern_index == pattern.size();
-}
-
 std::optional<std::string> exclusion_reason(
     const repository::SelectionPolicy& selection,
     const std::string& path
 ) {
     for (const auto& pattern : selection.exclusions) {
-        if (glob_match(pattern, path)) {
+        if (domain::glob_match(pattern, path)) {
             return "excluded: " + pattern;
         }
     }
@@ -110,58 +84,6 @@ std::string relative_path(
         }
     }
     return relative.generic_string();
-}
-
-bool valid_utf8(std::string_view input) {
-    const auto* bytes = reinterpret_cast<const unsigned char*>(input.data());
-    std::size_t index = 0;
-    while (index < input.size()) {
-        const auto first = bytes[index++];
-        if (first <= 0x7f) {
-            continue;
-        }
-        std::size_t continuation = 0;
-        unsigned int codepoint = 0;
-        unsigned int minimum = 0;
-        if ((first & 0xe0) == 0xc0) {
-            continuation = 1;
-            codepoint = first & 0x1f;
-            minimum = 0x80;
-        } else if ((first & 0xf0) == 0xe0) {
-            continuation = 2;
-            codepoint = first & 0x0f;
-            minimum = 0x800;
-        } else if ((first & 0xf8) == 0xf0) {
-            continuation = 3;
-            codepoint = first & 0x07;
-            minimum = 0x10000;
-        } else {
-            return false;
-        }
-        if (index + continuation > input.size()) {
-            return false;
-        }
-        for (std::size_t count = 0; count < continuation; ++count) {
-            const auto next = bytes[index++];
-            if ((next & 0xc0) != 0x80) {
-                return false;
-            }
-            codepoint = (codepoint << 6) | (next & 0x3f);
-        }
-        if (codepoint < minimum || codepoint > 0x10ffff
-            || (codepoint >= 0xd800 && codepoint <= 0xdfff)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-std::string display_path(const std::string& path) {
-    if (valid_utf8(path)) {
-        return path;
-    }
-    const auto view = std::as_bytes(std::span(path));
-    return "hex:" + domain::hex_encode(view);
 }
 
 std::uint64_t path_device(const std::filesystem::path& path) {
@@ -517,7 +439,7 @@ domain::Result<CheckReport> check_backup(
             return std::unexpected(Error{ErrorCode::permanent_io, error.message()});
         }
         const auto relative = relative_path(source, entry.path());
-        const auto displayed = display_path(relative);
+        const auto displayed = domain::display_path(relative);
         const auto advance = [&]() -> domain::Result<void> {
             iterator.increment(error);
             if (error) {
@@ -525,7 +447,7 @@ domain::Result<CheckReport> check_backup(
             }
             return {};
         };
-        if (!valid_utf8(relative)) {
+        if (!domain::valid_utf8(relative)) {
             const auto emitted = emit(CheckEvent{
                 root.index,
                 displayed,

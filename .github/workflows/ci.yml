@@ -130,3 +130,17 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
           TSAN_OPTIONS: halt_on_error=1
         run: ctest --preset ${{ matrix.preset }}
+
+  static-analysis:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install cppcheck
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cppcheck
+
+      - name: Analyze C++ sources
+        run: >-
+          cppcheck --enable=warning,performance,portability --std=c++23
+          --language=c++ --inline-suppr --suppress=missingIncludeSystem
+          --suppress=unknownMacro --error-exitcode=1 -Isrc src

@@ -96,18 +96,26 @@ domain::Result<FileLock> FileLock::acquire(
     }
     const int operation = mode == LockMode::exclusive ? LOCK_EX : LOCK_SH;
     if (flock(handle, operation | LOCK_NB) != 0) {
+        const auto lock_error = errno;
         close(handle);
-        return std::unexpected(Error{ErrorCode::lock_busy, "repository is locked"});
+        if (lock_error == EWOULDBLOCK) {
+            return std::unexpected(Error{ErrorCode::lock_busy, "repository is locked"});
+        }
+        return std::unexpected(Error{
+            ErrorCode::permanent_io,
+            "cannot lock repository: " + std::generic_category().message(lock_error),
+        });
     }
     return FileLock(handle);
 #endif
 }
 
 FileLock::FileLock(FileLock&& other) noexcept
-    : handle_(std::exchange(other.handle_, -1)) {
+    : handle_(std::exchange(other.handle_, -1))
 #ifdef _WIN32
-    overlapped_ = std::exchange(other.overlapped_, OVERLAPPED{});
+    , overlapped_(std::exchange(other.overlapped_, OVERLAPPED{}))
 #endif
+{
 }
 
 FileLock& FileLock::operator=(FileLock&& other) noexcept {

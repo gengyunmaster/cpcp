@@ -45,6 +45,7 @@ public:
     ChunkSetBuilder& operator=(ChunkSetBuilder&& other) noexcept;
     ~ChunkSetBuilder();
 
+private:
     domain::Result<void> flush_run();
     domain::Result<void> compact();
 

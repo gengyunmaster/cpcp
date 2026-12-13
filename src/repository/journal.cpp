@@ -423,7 +423,7 @@ SessionJournal::SessionJournal(
     crypto::SecureKey journal_key,
     platform::BinaryFile file,
     std::uint64_t next_sequence,
-    crypto::Digest previous_chain
+    const crypto::Digest& previous_chain
 ) : path_(std::move(path)),
     repository_uuid_(repository_uuid),
     session_uuid_(session_uuid),

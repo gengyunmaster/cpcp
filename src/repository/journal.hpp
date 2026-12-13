@@ -127,7 +127,7 @@ private:
         crypto::SecureKey journal_key,
         platform::BinaryFile file,
         std::uint64_t next_sequence,
-        crypto::Digest previous_chain
+        const crypto::Digest& previous_chain
     );
 
     std::filesystem::path path_;
